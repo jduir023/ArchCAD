@@ -390,7 +390,12 @@ def plan(layout, lawn):
             if street - fa < MIN_RUN:
                 continue
             cand = _rect(f, s, fa, street, sa, sb)
-            if _clear(cand, rects, blockers):
+            # Shouse walk #41 bug 1: the Quick 3D auto apron / walk (part 'site') is not a
+            # drawn obstacle. On the Shouse it is the brown apron in front of the 16 ft
+            # garage door, and counting it blocked the drive there, so the drive landed in
+            # front of the east porch stairs. It stays a blocker for beds and walks.
+            auto = {tuple(map(float, r)) for r in layout.get('auto_site') or []}
+            if _clear(cand, rects, [b for b in blockers if b not in auto]):
                 drive = cand
                 break
     out['drive'] = drive

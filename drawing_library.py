@@ -704,6 +704,7 @@ HOUSE_PRESETS: tuple[tuple[str, str], ...] = (
     ('Monitor Barn Residence', 'monitor-barn-residence.acad'),
     ('Appalachian Dogtrot Cabin', 'appalachian-dogtrot-cabin.acad'),
     ('Pueblo Revival Adobe', 'pueblo-revival-adobe.acad'),
+    ('Shouse Metal Barndominium', 'shouse-metal-barndo.acad'),
 )
 
 

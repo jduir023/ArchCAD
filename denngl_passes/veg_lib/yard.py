@@ -568,6 +568,7 @@ def plan_layout(scene, ground_z):
     meshes = [m for m in (getattr(scene, 'meshes', None) or []) if not getattr(m, 'pick_only', False)]
     walls = {}
     floors = []
+    garage_slabs = []
     doors = []
     gutters = []
     for m in meshes:
@@ -580,6 +581,8 @@ def plan_layout(scene, ground_z):
             walls.setdefault(k, []).append((r, z0, z1, m))
         elif part == 'floor' or key.startswith('floor'):
             floors.append((z0, m))
+        elif part == 'garage_slab':
+            garage_slabs.append((r, z0))
         elif (part == 'opening' and key.startswith(('doorpaint', 'garage:'))
               and z1 - z0 >= DOOR_MIN_H):
             # Colonial walk bug 9: the overhead (garage) door counts too, so the front is
@@ -632,6 +635,9 @@ def plan_layout(scene, ground_z):
                 rooms = [r for r in rooms if r in keep]
                 solids = sorted(set(keep))
         rooms = rooms + merged
+    for gr, _gz in garage_slabs:
+        if gr[2] - gr[0] > 1.0 and gr[3] - gr[1] > 1.0:
+            rooms.append(_r4(gr))
     rooms = sorted(set(rooms))
     if not wl and not rooms and not wpolys:
         return None
@@ -639,12 +645,13 @@ def plan_layout(scene, ground_z):
                             and plan_rect(m)[1] <= ground_z + 30.0])
     hb = _union(wl + rooms + [_poly_rect(P) for P in wpolys])
     blockers = []
+    auto_site = []                             # Quick 3D auto aprons / walks (part 'site')
     flat = {}                                  # blocker rect -> every part flat at grade
     for m in meshes:
         part = str(getattr(m, 'part', '') or '').lower()
         key = str(getattr(m, 'material', '') or '').lower()
         r, z0, z1 = plan_rect(m)
-        if part in ('wall', 'floor', 'gutter', 'eave', 'roof', 'gable', 'fascia', 'soffit') or z0 > ground_z + 30.0:
+        if part in ('wall', 'floor', 'garage_slab', 'gutter', 'eave', 'roof', 'gable', 'fascia', 'soffit') or z0 > ground_z + 30.0:
             continue
         if part in ACCESS_PARTS:
             continue                           # door access is a keep-out of its own (access_rects)
@@ -654,6 +661,8 @@ def plan_layout(scene, ground_z):
             continue                           # foundation / slab under the house (merged buckets too)
         b = _r4((r[0] - 2.0, r[1] - 2.0, r[2] + 2.0, r[3] + 2.0))
         blockers.append(b)
+        if part == 'site':
+            auto_site.append(b)
         flat[b] = flat.get(b, True) and (z1 <= ground_z + PAVED_MAX and z1 - z0 < PAVED_MAX)
     # paved: blockers whose parts all stay within 12 in of grade (drive, walk, patio slab);
     # a raised porch / deck is a blocker but not paving (veg_lib.hardscape's drawn drive)
@@ -681,6 +690,7 @@ def plan_layout(scene, ground_z):
             'floor_z': round(float(fl), 2), 'spouts': [list(p) for p in _spout_feet(gutters, ground_z)],
             'walls': [list(r) for r in wl], 'rooms': [list(r) for r in rooms],
             'blockers': [list(r) for r in sorted(set(blockers))], 'paved': [list(r) for r in paved],
+            'auto_site': [list(r) for r in sorted(set(auto_site))],
             'doors': [list(r) for r in dl], 'solids': [list(r) for r in solids],
             'access': [list(r) for r in access_rects(meshes)],
             'wall_polys': [[list(p) for p in P] for P in wpolys],

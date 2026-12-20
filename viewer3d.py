@@ -1257,8 +1257,7 @@ def _cut_wall(faces, wall, openings, z0, z1, cx, cy, lift, shutters='none'):
     x1, y1 = wall['x1'], wall['y1']
     length, ux, uy, nx, ny = wall['seg']
     half = wall['t'] / 2.0
-    mx, my = (x1 + wall['x2']) / 2.0, (y1 + wall['y2']) / 2.0
-    ext = -1.0 if (nx * (cx - mx) + ny * (cy - my)) > 0 else 1.0
+    ext = _wall_ext_sign(wall, cx, cy)
     exterior = wall['ext']
 
     def P(s, off, z):
@@ -2326,6 +2325,9 @@ def _add_cap_laps(faces, walls, wall_h):
         _plate_run(faces, wb, plate_bot + 1.5, plate_top, 'plate', s0, s1, 'top_plate_lap')
 
 
+_OPEN_AIR_RECTS: list = []
+
+
 def _implied_walls_from_rooms(items, wall_h, drawn=None):
     """Room edges as walls, so room-tool plans stand up and openings bind.
 
@@ -2409,6 +2411,13 @@ def _implied_walls_from_rooms(items, wall_h, drawn=None):
                    and _item_story(rd) == story
                    for rd, rx, ry, rw, rh in rooms)
 
+    def _in_porch(px, py, story):
+        return any(rx < px < rx + rw and ry < py < ry + rh
+                   and _item_story(rd) == story
+                   and (str(rd.get('kind', '')).lower() == 'porch'
+                        or 'porch' in str(rd.get('label', '')).lower())
+                   for rd, rx, ry, rw, rh in rooms)
+
     # Room order and edge direction as before (old files keep their faces);
     # an edge part another room already gave, or a drawn wall covers, is skipped.
     for d, story, key0, edges in rooms_used:
@@ -2424,6 +2433,44 @@ def _implied_walls_from_rooms(items, wall_h, drawn=None):
             if drawn:
                 cov += _cover(axis, c, lo, hi, story)
             pieces = _subtract(lo, hi, cov) if cov else [(lo, hi)]
+            # Shouse walk bug 2/3: a tall room's edge (e.g. 12 ft garage) is not
+            # claimed by an adjacent shorter room (8 ft great room) because key0
+            # includes height. Split any remaining piece at other rooms' parallel
+            # boundaries bordering c so the shared interior segment stays interior
+            # while the open-porch / exterior segment becomes ext=True (getting
+            # exterior siding, wainscot, and proper eave trim).
+            cuts = set()
+            for rd, rx, ry, rw, rh in list(rooms) + list(_OPEN_AIR_RECTS):
+                if not _is_open_air_room(rd):
+                    continue
+                if _item_story(rd) != story:
+                    continue
+                # Only a neighbour whose walls have a different height (the 12 ft
+                # garage beside the 8 ft great room) leaves an unclaimed stretch;
+                # same-height neighbours already claim their shared edge.
+                rkey = (story, round(_item_z0(rd, wall_h), 2), round(_item_height(rd, wall_h), 2))
+                if rkey == key0:
+                    continue
+                if axis == 'h':
+                    if abs(ry - c) <= 12.5 or abs((ry + rh) - c) <= 12.5:
+                        cuts.add(rx)
+                        cuts.add(rx + rw)
+                else:
+                    if abs(rx - c) <= 12.5 or abs((rx + rw) - c) <= 12.5:
+                        cuts.add(ry)
+                        cuts.add(ry + rh)
+            split_at = set()
+            if cuts:
+                split_pieces = []
+                for pa, pb in pieces:
+                    pts = sorted(pt for pt in cuts if pa + 1.0 < pt < pb - 1.0)
+                    cur = pa
+                    split_at.update(pts)
+                    for pt in pts:
+                        split_pieces.append((cur, pt))
+                        cur = pt
+                    split_pieces.append((cur, pb))
+                pieces = split_pieces
             claimed.setdefault(key, []).append((c, lo, hi))
             fwd = (x2 - x1) + (y2 - y1) > 0
             if not fwd:
@@ -2438,18 +2485,29 @@ def _implied_walls_from_rooms(items, wall_h, drawn=None):
                 seg = _seg(px1, py1, px2, py2)
                 if not seg:
                     continue
-                interior = (_inside(mx + nx, my + ny, story)
-                            and _inside(mx - nx, my - ny, story))
+                in_pos = _inside(mx + nx, my + ny, story)
+                in_neg = _inside(mx - nx, my - ny, story)
+                interior = in_pos and in_neg
+                ext_dir = None
+                from_split = any(abs(a_ - q) < 0.01 or abs(b_ - q) < 0.01 for q in split_at)
+                out_porch = (_in_porch(mx - nx, my - ny, story) if in_pos
+                             else _in_porch(mx + nx, my + ny, story))
+                if from_split and not interior and (in_pos != in_neg):
+                    s_out = -1.0 if in_pos else 1.0
+                    ext_dir = (s_out * (nx / 6.0), s_out * (ny / 6.0))
                 wz0, wh = key0[1], key0[2]
                 if not interior and d.get('_garage_slab_z') is not None:
                     _slab_z = float(d['_garage_slab_z'])
                     wh = (wz0 + wh) - _slab_z
                     wz0 = _slab_z
-                walls.append({
+                wdict = {
                     'x1': px1, 'y1': py1, 'x2': px2, 'y2': py2,
                     'seg': seg, 't': 3.5, 'ext': not interior, 'story': story,
                     'z0': wz0, 'height': wh, 'ops': [],
-                })
+                }
+                if ext_dir is not None:
+                    wdict['ext_dir'] = ext_dir
+                walls.append(wdict)
     return walls
 
 
@@ -3964,6 +4022,9 @@ def _clamp_wainscot_height_in(height_in, wall_h=None):
 
 def _wall_ext_sign(wall, cx, cy):
     _length, ux, uy, nx, ny = wall['seg']
+    ed = wall.get('ext_dir')
+    if ed is not None:
+        return 1.0 if (nx * ed[0] + ny * ed[1]) >= 0 else -1.0
     mx = (wall['x1'] + wall['x2']) / 2.0
     my = (wall['y1'] + wall['y2']) / 2.0
     return -1.0 if (nx * (cx - mx) + ny * (cy - my)) > 0 else 1.0
@@ -14176,6 +14237,15 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
     for _ad in _mark_attic_rooms(items, roof_style, roof_pitch, wall_h):
         _ad['_attic_z0'] = _item_z0(_ad, wall_h)     # Tudor walk bug 1
     _mark_porch_side_doors(items)                  # Victorian walk bug 3
+    global _OPEN_AIR_RECTS
+    _OPEN_AIR_RECTS = []
+    for _od in items:
+        if _od.get('type') == 'room' and _is_open_air_room(_od):
+            try:
+                _OPEN_AIR_RECTS.append((_od, float(_od['x']), float(_od['y']),
+                                        float(_od['w']), float(_od['h'])))
+            except (KeyError, TypeError, ValueError):
+                pass
     groups = _plan_groups(items)
     if not groups:
         bb = _bbox_of(items)

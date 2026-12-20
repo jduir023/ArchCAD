@@ -2540,6 +2540,7 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
     gb = _Bucket()
     fb = _Bucket()
     vb = _Bucket()
+    all_soffits = list(soffits) + list(eave_soffits)
     for vs, n in fascias[:400]:
         ux, uy, _mx, _my = out_dir(vs, n)
         z1 = max(p[2] for p in vs)
@@ -2549,12 +2550,35 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
         s0, s1 = min(ss), max(ss)
         if s1 - s0 < 24.0:
             continue
+        # Shouse walk bug 2: on a stepped wing (e.g. a tall west garage beside a
+        # lower living wing), the wing's inner eave can sit on the near side of the
+        # whole-house bbox center (cx, cy), so out_dir() flips (ux, uy) inward and
+        # hangs the gutter inside the roof. When an attached soffit lies on one side
+        # of the fascia at height z1, outward MUST point away from that soffit.
+        flipped = False
+        f_off = sum(p[0] * ux + p[1] * uy for p in vs) / len(vs)
+        for sv in all_soffits:
+            if abs(sv[0][2] - z1) > 2.5:
+                continue
+            ss2 = [p[0] * tx + p[1] * ty for p in sv]
+            if max(ss2) < s0 + 1.0 or min(ss2) > s1 - 1.0:
+                continue
+            ds = [p[0] * ux + p[1] * uy - f_off for p in sv]
+            if min(ds) >= -2.0 and max(ds) > 4.0:
+                # Soffit lies on the +u side -> flip u so soffit is on the -u (inward) side.
+                flipped = True
+                ss = [p[0] * tx + p[1] * ty for p in vs]
+                s0, s1 = min(ss), max(ss)
+                break
+            if max(ds) <= 2.0 and min(ds) < -4.0:
+                break
         o = max(vs, key=lambda p: p[0] * ux + p[1] * uy)
         off = o[0] * ux + o[1] * uy
         def P(s, d):
             return (tx * s + ux * (off + d), ty * s + uy * (off + d))
         # K-style gutter, 5 in wide x 4.5 in tall, top 1 in under the fascia top.
-        _prism(gb, [P(s0, 0.0), P(s1, 0.0), P(s1, 5.0), P(s0, 5.0)], z1 - 5.5, z1 - 1.0,
+        g0, g1 = (-5.0, 0.0) if flipped else (0.0, 5.0)
+        _prism(gb, [P(s0, g0), P(s1, g0), P(s1, g1), P(s0, g1)], z1 - 5.5, z1 - 1.0,
                (48.0, 48.0), 'trim')
         # The wall line under this eave, from the soffit's inner edge.
         e, ws0, ws1 = 0.0, s0, s1
@@ -2620,6 +2644,45 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
                     if wd is not None and dw - (wd + DOWNSPOUT_WALL_GAP_IN) > 4.0:
                         dw_s = wd + DOWNSPOUT_WALL_GAP_IN
                         lead = True
+                # Shouse walk bug 2: a downspout hanging from an upper eave (not
+                # set back to a wall) must not drop straight through a lower roof
+                # or porch awning in mid-air.
+                lower_roof = False
+                if e < 4.0 and flipped:
+                    qx, qy = P(s + 1.5, dw + 1.0)
+                    lower_roof = any(m.part == 'roof'
+                            and m.bmin[0] - 1.0 <= qx <= m.bmax[0] + 1.0
+                            and m.bmin[2] - 1.0 <= qy <= m.bmax[2] + 1.0
+                            and zbot + 24.0 < m.bmin[1] < ztop - 4.0
+                            and m.bmax[1] < ztop + 48.0
+                            and not (m.bmin[1] <= z1 <= m.bmax[1] and abs(m.bmin[1] - z1) < 2.0)
+                            for m in meshes)
+                if e < 4.0 and flipped and lower_roof:
+                    wd = None
+                    for wv in ext_walls:
+                        zs_w = [p[2] for p in wv]
+                        if max(zs_w) < z1 - 48.0:
+                            continue
+                        ds_w = [p[0] * ux + p[1] * uy - off for p in wv]
+                        if max(ds_w) - min(ds_w) > 1.0:
+                            continue
+                        d_w = sum(ds_w) / len(ds_w)
+                        if d_w < dw_s + 2.0 or d_w > 60.0:
+                            continue
+                        ss_w = [p[0] * tx + p[1] * ty for p in wv]
+                        if max(ss_w) < s + 0.5 or min(ss_w) > s + 2.5:
+                            continue
+                        if wd is None or d_w < wd:
+                            wd = d_w
+                    if wd is not None:
+                        dw_s = wd + DOWNSPOUT_WALL_GAP_IN
+                        lead = True
+                if flipped and lead and lower_roof and e < 4.0:
+                    _prism(gb, [P(s, dw_s), P(s + 3.0, dw_s), P(s + 3.0, dw_s + 2.0), P(s, dw_s + 2.0)],
+                           zbot, ztop - 5.0, (48.0, 48.0), 'trim')
+                    _prism(gb, [P(s, -4.0), P(s + 3.0, -4.0), P(s + 3.0, dw_s + 2.0), P(s, dw_s + 2.0)],
+                           ztop - 5.0, ztop - 2.0, (48.0, 48.0), 'trim')
+                    continue
                 _prism(gb, [P(s, dw_s), P(s + 3.0, dw_s), P(s + 3.0, dw_s + 2.0), P(s, dw_s + 2.0)],
                        zbot, ztop - (5.0 if lead else 0.0), (48.0, 48.0), 'trim')
                 if lead:
@@ -2631,7 +2694,7 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
     res.spec(vkey)
     add(vkey, 'trim', vb)
 
-    ckey = f"concrete:{_hexn(res.pal.get('porch'), '#bdb8ae')}"
+    ckey = 'concrete:#bdb8ae'
     res.spec(ckey)
     cb = _Bucket()
     for group, width_pad, length in ((garages, 24.0, 240.0), (entries, None, 120.0)):
