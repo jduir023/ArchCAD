@@ -6965,6 +6965,8 @@ def _stepped_gable_split(items, wall_h, roof_pitch, eave_in):
     rooms = _roofed_rooms(items)
     if not rooms:
         return None
+    if any((d or {}).get('ridge_dir') in ('x', 'y') for d, _r in rooms):
+        return None
     top = max(_item_story(d) for d, _r in rooms)
     if top < 2:
         return None
@@ -7007,13 +7009,28 @@ def _stepped_gable_split(items, wall_h, roof_pitch, eave_in):
         if side:
             wings.append((r, side))
             sides.add(side)
-    if not ({'west', 'east'} <= sides or {'north', 'south'} <= sides):
-        return None
-    return ub, wings
+    if {'west', 'east'} <= sides or {'north', 'south'} <= sides:
+        return ub, wings
+    # English Cotswold Cottage walk (#43): a stepped 2-story gable with one or
+    # more partial-width 1-story projecting bays (e.g. an L-plan 1st floor under
+    # a rectangular 2nd floor) gets the main gable on the 2nd-floor box and a
+    # lower shed roof on each projecting bay, instead of a full Story-1 gable
+    # slicing through the 2nd floor. Full-width extensions (Saltbox, Mountain
+    # Cabin Loft) keep their existing wing-roof layout.
+    if wings:
+        low_area = sum((r[2] - r[0]) * (r[3] - r[1]) for r in low)
+        ub_w, ub_h = ux1 - ux0, uy1 - uy0
+        partial = all(
+            ((r[2] - r[0]) < 0.9 * ub_w if s in ('north', 'south') else (r[3] - r[1]) < 0.9 * ub_h)
+            for r, s in wings
+        )
+        if partial and low_area > 0 and ub_area >= 0.75 * low_area:
+            return ub, wings
+    return None
 
 
 def _stepped_lower_shed_faces(wings, items, wall_h, upper_plate_z, roof_pitch,
-                              eave_in, ext_half_t, lift=2):
+                              eave_in, ext_half_t, lift=2, ub=None):
     """Lower shed/lean-to roofs for 1-story side wings flanking a 2-story monitor core.
 
     Each wing slopes up from its outer Story-1 eave wall into the Story-2 monitor wall,
@@ -7119,17 +7136,19 @@ def _stepped_lower_shed_faces(wings, items, wall_h, upper_plate_z, roof_pitch,
             _add(wfaces, [(x1 + ht, y0 - ht, h), (x1 + ht, y1, z_hi),
                           (x1 + ht, y1, h)], 'gable', lift)
         elif side == 'south':
+            rk_w = 0.0 if (ub is not None and x0 > ub[0] + 12.0) else rk
+            rk_e = 0.0 if (ub is not None and x1 < ub[2] - 12.0) else rk
             ye = y1 + e
-            _add(wfaces, [(x0 - rk, y0, z_hi), (x1 + rk, y0, z_hi),
-                          (x1 + rk, ye, z_eave), (x0 - rk, ye, z_eave)], 'roof', lift)
-            _add(wfaces, [(x1 + rk, ye, z_eave - fh), (x0 - rk, ye, z_eave - fh),
-                          (x0 - rk, ye, z_eave), (x1 + rk, ye, z_eave)], 'fascia', lift)
-            _add(wfaces, [(x0 - rk, y1, z_eave), (x1 + rk, y1, z_eave),
-                          (x1 + rk, ye, z_eave), (x0 - rk, ye, z_eave)], 'soffit', lift)
-            _add(wfaces, [(x0 - rk, y0, z_hi - fh), (x0 - rk, ye, z_eave - fh),
-                          (x0 - rk, ye, z_eave), (x0 - rk, y0, z_hi)], 'fascia', lift)
-            _add(wfaces, [(x1 + rk, y0, z_hi), (x1 + rk, ye, z_eave),
-                          (x1 + rk, ye, z_eave - fh), (x1 + rk, y0, z_hi - fh)], 'fascia', lift)
+            _add(wfaces, [(x0 - rk_w, y0, z_hi), (x1 + rk_e, y0, z_hi),
+                          (x1 + rk_e, ye, z_eave), (x0 - rk_w, ye, z_eave)], 'roof', lift)
+            _add(wfaces, [(x1 + rk_e, ye, z_eave - fh), (x0 - rk_w, ye, z_eave - fh),
+                          (x0 - rk_w, ye, z_eave), (x1 + rk_e, ye, z_eave)], 'fascia', lift)
+            _add(wfaces, [(x0 - rk_w, y1, z_eave), (x1 + rk_e, y1, z_eave),
+                          (x1 + rk_e, ye, z_eave), (x0 - rk_w, ye, z_eave)], 'soffit', lift)
+            _add(wfaces, [(x0 - rk_w, y0, z_hi - fh), (x0 - rk_w, ye, z_eave - fh),
+                          (x0 - rk_w, ye, z_eave), (x0 - rk_w, y0, z_hi)], 'fascia', lift)
+            _add(wfaces, [(x1 + rk_e, y0, z_hi), (x1 + rk_e, ye, z_eave),
+                          (x1 + rk_e, ye, z_eave - fh), (x1 + rk_e, y0, z_hi - fh)], 'fascia', lift)
             _add(wfaces, [(x0 - ht, y0, h), (x0 - ht, y1 + ht, h),
                           (x0 - ht, y0, z_hi)], 'gable', lift)
             _add(wfaces, [(x1 + ht, y0, h), (x1 + ht, y0, z_hi),
@@ -13872,7 +13891,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                     raw = _house_gable_dress(raw, _mon_ub, _mon_ht)
                     raw = list(raw) + _stepped_lower_shed_faces(
                         _mon_wings, items, wall_h, plate_z, roof_pitch,
-                        eave_in, _mon_ht, 2)
+                        eave_in, _mon_ht, 2, ub=_mon_ub)
                 else:
                     raw = _roof_faces(bb, plate_z, roof_pitch, roof_style,
                                       eave_in, n_stories + 1)

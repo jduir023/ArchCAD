@@ -1280,6 +1280,62 @@ def _meter_wall_extras(m, site, drop, rng, ac=None):
     return where
 
 
+
+DISH_DECK_CLEAR = 12.0
+
+
+def _dish_spot_ok(site, p, n) -> bool:
+    '''True when a satellite dish bracket at p (dish center at p + 10*n) clears
+    all decks/porches/awnings/railings and sits against the building exterior.'''
+    cx, cy = float(p[0] + n[0] * 10.0), float(p[1] + n[1] * 10.0)
+    px, py = float(p[0]), float(p[1])
+    if deck_dist(site, px, py) < DISH_DECK_CLEAR or deck_dist(site, cx, cy) < DISH_DECK_CLEAR:
+        return False
+    if _solid_dist(site, px, py) > WALL_NEAR_SOLID:
+        return False
+    if _in_house(site, cx, cy, 2.0):
+        return False
+    return True
+
+
+def _pick_dish_spot(site, backs, sides, fronts, u0: float):
+    '''Pick a wall-mounted satellite dish position (p, n) clear of decks/porches/awnings.
+    Preserves the default (backs[0], u0) placement whenever it is already clear.'''
+    p0, _t0, n0 = _on_wall(backs[0], u0, 4.0)
+    if _dish_spot_ok(site, p0, n0):
+        return p0, n0
+    seen = set()
+    cands = []
+    for w in list(backs) + list(sides) + list(fronts):
+        key = (round(w.a[0], 1), round(w.a[1], 1), round(w.b[0], 1), round(w.b[1], 1))
+        if key not in seen:
+            seen.add(key)
+            cands.append(w)
+    # Also consider real exterior wall runs when site.walls includes deck cover frames
+    cx0, cy0 = site.center
+    from .common import Wall as _Wall
+    for seg in (getattr(site, 'ext_wall_runs', None) or ()):
+        x1, y1, x2, y2 = seg
+        dx, dy = x2 - x1, y2 - y1
+        L = math.hypot(dx, dy)
+        if L < 24.0:
+            continue
+        nx, ny = -dy / L, dx / L
+        mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+        if (mx - cx0) * nx + (my - cy0) * ny < 0:
+            nx, ny = -nx, -ny
+        cands.append(_Wall((x1, y1), (x2, y2), (nx, ny), site.ground_z, site.house_top))
+    for w in cands:
+        L = math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1])
+        if L < 24.0:
+            continue
+        for u in (u0, 0.5, 0.35, 0.65, 0.25, 0.75, 0.2, 0.8, 0.15, 0.85):
+            p, _t, n = _on_wall(w, u, 4.0)
+            if _dish_spot_ok(site, p, n):
+                return p, n
+    return None
+
+
 def build_props(site, vt) -> tuple[np.ndarray, dict]:
     """(vertices (n, PROP_FLOATS) float32, placements) for the lot; empty when off/None."""
     if site is None or not vt.get('props_on'):
@@ -1353,20 +1409,23 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
     if nb:
         where['beds'] = nb
     # satellite dish on a fascia bracket, back wall near the eave, facing south-ish
+    # (Walk #43 bug 2: keep the dish & bracket clear of decks, porches, railings and awnings)
     if backs and yp:
-        w = backs[0]
-        p, t, n = _on_wall(w, float(rng.uniform(0.2, 0.8)), 4.0)
-        z = site.house_top - 10.0
-        m.box((p[0], p[1], z - 4), (3, 3, 14), 0.0, C_DISH, 0.5, 0.8)
-        aim = np.array((0.25, -0.6, 0.76))            # plan: south-ish (-y) at ~50 deg up (Florida)
-        aim /= np.linalg.norm(aim)
-        c = np.array((p[0] + n[0] * 10, p[1] + n[1] * 10, z + 10))
-        m.cyl(c - aim * 4, 15.0, 1.0, 5.0, C_DISH, 0.45, 0.6, segs=14, cap=False, axis=aim)
-        m.cyl(c - aim * 4, 15.0, 1.0, 5.0, C_DISH, 0.45, 0.6, segs=14, cap=False, axis=-aim)
-        m.cyl(c, 0.6, 0.6, 14.0, C_DISH, 0.5, 0.8, 6, False, axis=aim)
-        m.box((c[0] + aim[0] * 14, c[1] + aim[1] * 14, c[2] + aim[2] * 14 - 2), (4, 3, 4), 0.0, C_AC_TOP, 0.5)
-        m.cyl((p[0], p[1], z), 0.8, 0.8, 12.0, C_DISH, 0.5, 0.8, 6, False, axis=(n[0], n[1], 0.25))
-        where['dish'] = (float(p[0]), float(p[1]))
+        _u0 = float(rng.uniform(0.2, 0.8))
+        _spot = _pick_dish_spot(site, backs, sides, fronts, _u0)
+        if _spot is not None:
+            p, n = _spot
+            z = site.house_top - 10.0
+            m.box((p[0], p[1], z - 4), (3, 3, 14), 0.0, C_DISH, 0.5, 0.8)
+            aim = np.array((0.25, -0.6, 0.76))            # plan: south-ish (-y) at ~50 deg up (Florida)
+            aim /= np.linalg.norm(aim)
+            c = np.array((p[0] + n[0] * 10, p[1] + n[1] * 10, z + 10))
+            m.cyl(c - aim * 4, 15.0, 1.0, 5.0, C_DISH, 0.45, 0.6, segs=14, cap=False, axis=aim)
+            m.cyl(c - aim * 4, 15.0, 1.0, 5.0, C_DISH, 0.45, 0.6, segs=14, cap=False, axis=-aim)
+            m.cyl(c, 0.6, 0.6, 14.0, C_DISH, 0.5, 0.8, 6, False, axis=aim)
+            m.box((c[0] + aim[0] * 14, c[1] + aim[1] * 14, c[2] + aim[2] * 14 - 2), (4, 3, 4), 0.0, C_AC_TOP, 0.5)
+            m.cyl((p[0], p[1], z), 0.8, 0.8, 12.0, C_DISH, 0.5, 0.8, 6, False, axis=(n[0], n[1], 0.25))
+            where['dish'] = (float(p[0]), float(p[1]))
     # utility pole + street lines + service drop
     if vt.get('props_power_lines') and yp:
         # at a side lot line (shared with the neighbour), just behind the street edge

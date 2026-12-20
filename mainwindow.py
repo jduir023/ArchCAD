@@ -10735,6 +10735,21 @@ class MainWindow(QMainWindow):
             if hasattr(self, '_canvas'):
                 self._canvas._project_foundation = None
             self._deck_opts = dict(_DECK_OPTS_DEFAULT)
+            # Walk #43 bug 4: File > New must reset building properties so the
+            # previous plan's roof style/material, siding, stone accent, walkout
+            # and glass gable do not carry over into a new blank plan.
+            _was_ld = getattr(self, '_est_loading', False)
+            self._est_loading = True
+            try:
+                self._plan_bldg = dict(_PLAN_BLDG_DEFAULT)
+                if hasattr(self, '_est_siding_type'):
+                    self._est_pick_data(self._est_siding_type, 'vinyl_lap4')
+                if hasattr(self, '_est_roof_material'):
+                    self._est_roof_material.blockSignals(True)
+                    self._est_roof_material.setCurrentText('Shingles')
+                    self._est_roof_material.blockSignals(False)
+            finally:
+                self._est_loading = _was_ld
             self._est_settings_dirty = False
             self._est_reset_supply_defaults()
             self._est_refresh_preset_blurb()
