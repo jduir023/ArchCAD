@@ -1572,7 +1572,41 @@ _SYM_SKIP = ('round', 'octagon', 'garden', 'corner', 'skylight', 'bay', 'bow',
 _SYM_WIN_H = 36.0      # Window tool default rough-opening height (in)
 
 
+def _swing_symbol_wall_edge(src, d, walls, story):
+    """(p0, p1) on the edge of a swing door symbol nearest a parallel wall of
+    its story, or None.  Checks the symbol's top edge, bottom edge and centre
+    line; the nearest one within the opening-on-wall tolerance wins."""
+    try:
+        from fixture3d import _meta, _xform
+        ft = str(src.get('fixture_type', ''))
+        spec = _specs().get(ft)
+        draw = spec[4] if spec and len(spec) > 4 else None
+        if _meta(draw)[0] != '_r_door':
+            return None
+        w, h = float(src.get('w', 0)), float(src.get('h', 0))
+        rot = float(src.get('rotation', 0))
+        px, py = float(src.get('x', 0)), float(src.get('y', 0))
+    except Exception:
+        _crash_log.note_swallowed('viewer3d._swing_symbol_wall_edge')
+        return None
+    best = None
+    for ly in (0.0, h / 2.0, h):
+        a = _xform(0.0, ly, w, h, rot, px, py)
+        b = _xform(w, ly, w, h, rot, px, py)
+        for wall in walls:
+            if wall.get('story') != story:
+                continue
+            if not _opening_on_wall(a, b, wall):
+                continue
+            _l, _ux, _uy, nx, ny = wall['seg']
+            dist = abs(_off((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, wall['x1'], wall['y1'], nx, ny))
+            if best is None or dist < best[0] - 1e-6:
+                best = (dist, (tuple(a), tuple(b)))
+    return best[1] if best is not None else None
+
+
 def _symbol_openings(items):
+
     """[(fixture dict, tool-style window/door dict)] for wall-capable symbols.
 
     Windows: the symbol's centre line is the wall line, width = symbol width.
@@ -1892,6 +1926,26 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
             if dist < best_d:
                 best_i, best_d = i, dist
                 best_hit = hit
+        if best_i is None and id(d) in sym_of and kind == 'door':
+            # American Foursquare walk (#36): a swing door symbol whose wall line
+            # (its bottom edge) sits a swing-depth off the wall -- the symbol was
+            # placed with its top edge on the wall -- binds by the symbol edge
+            # nearest a parallel wall instead, so it cuts the wall like the others.
+            alt = _swing_symbol_wall_edge(sym_of[id(d)], d, walls, story)
+            if alt is not None:
+                p0, p1 = alt
+                for i, wall in enumerate(walls):
+                    if wall['story'] != story:
+                        continue
+                    hit = _opening_on_wall(p0, p1, wall)
+                    if not hit:
+                        continue
+                    length, ux, uy, nx, ny = wall['seg']
+                    dist = abs(_off((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2,
+                                    wall['x1'], wall['y1'], nx, ny))
+                    if dist < best_d:
+                        best_i, best_d = i, dist
+                        best_hit = hit
         if best_i is None:
             continue
         claimed.add(id(d))
@@ -11556,6 +11610,17 @@ def _cluster_items(items, gap=36.0):
 _PATIO_BOXES: list = []
 
 
+def _opening_symbol_fixture(d):
+    """American Foursquare walk (#36) bug 1: a library window / door symbol
+    (w_dh_30, d_single_24, ...) is a wall opening like a Window / Door tool item,
+    so one set on a house wall along a deck / porch / patio edge stays with the
+    house instead of joining the deck group (which dropped it from 3D)."""
+    if d.get('type') != 'fixture':
+        return False
+    ft = str(d.get('fixture_type', ''))
+    return ft.startswith('w_') or ft.startswith('d_')
+
+
 def _plan_groups(items, gap=36.0):
     """Split the plan into buildings and drawn decks, each at its own box.
 
@@ -11598,10 +11663,12 @@ def _plan_groups(items, gap=36.0):
         # A house wall / opening on the deck edge stays with the house (t815u): it used to
         # join the deck group, which widened the deck and dropped that wall from 3D.
         on_deck = (bool(deck_boxes) and _point_near_boxes(center, deck_boxes, 8.0)
-                   and d.get('type') not in ('wall', 'door', 'window', 'cased_opening'))
+                   and d.get('type') not in ('wall', 'door', 'window', 'cased_opening')
+                   and not _opening_symbol_fixture(d))
         if (d.get('type') == 'room' and _PATIO_BOXES
                 and __import__("takeoff_rules").is_patio(d)) or (
                 _PATIO_BOXES and d.get('type') not in ('room', 'wall', 'door', 'window', 'cased_opening')
+                and not _opening_symbol_fixture(d)
                 and _point_near_boxes(center, _PATIO_BOXES, 8.0)
                 and not _point_near_boxes(center, room_boxes, 4.0)):
             patio_items.append(d)

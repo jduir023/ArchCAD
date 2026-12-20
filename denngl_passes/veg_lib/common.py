@@ -415,7 +415,8 @@ def _walls_from_rects(rects, z0s, z1s, center):
 
 
 
-DECK_PROP_PARTS = ('deck', 'deck_frame', 'porch', 'rail', 'stair', 'stairs', 'deck_stair', 'door_access')
+DECK_PROP_PARTS = ('deck', 'deck_frame', 'porch', 'rail', 'stair', 'stairs', 'deck_stair', 'door_access',
+                   'cover_frame')   # cover_frame: porch / deck roof framing + posts (Foursquare walk #36 bug 2)
 
 
 def deck_triangles(meshes):

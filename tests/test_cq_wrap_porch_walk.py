@@ -115,11 +115,11 @@ def test_preset_32_bundled_and_listed(win):
     assert ("Wrap-Around Porch Farmhouse", "wrap-around-porch-farmhouse.acad") in drawing_library.HOUSE_PRESETS
     presets = drawing_library.list_house_presets()
     names = [n for n, _p in presets]
-    assert len(presets) == 34, names
+    assert len(presets) == 35, names
     assert "Wrap-Around Porch Farmhouse" in names
     pairs = [(a.text(), a.data()) for a in win._house_presets_menu.actions()]
     assert ("Wrap-Around Porch Farmhouse", "wrap-around-porch-farmhouse.acad") in pairs
-    assert len(pairs) == 34
+    assert len(pairs) == 35
 
 
 def test_preset_32_opens(win):
@@ -196,8 +196,10 @@ def test_bug1_story2_fixtures_render_at_story2_height(win, rich):
     faces = _faces(win, rich)
     wc = _zr(faces, "plumb", 20, 46, -122, -88)
     assert wc[0] == pytest.approx(96.0, abs=0.5), wc
-    door = _zr(faces, "furniture", -110, -83, -3, 3)
-    assert door[0] == pytest.approx(96.0, abs=0.5), door
+    # Foursquare walk (#36): this interior door symbol now binds to its wall and is
+    # drawn as a real door opening (leaf z 96.6..175.8) instead of a furniture fixture.
+    door = _zr(faces, "door", -110, -83, -3, 3)
+    assert door is not None and door[0] == pytest.approx(96.0, abs=1.0), door
     # the duplicated south window: one stays on Story 1, the tagged one moves up
     glass = []
     for f in faces:
