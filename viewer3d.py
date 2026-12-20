@@ -3764,6 +3764,25 @@ def _mark_attic_rooms(items, roof_style, roof_pitch, wall_h):
     over = sum(_rect_overlap_area(r, b) for _d, r in cands for b in wings)
     if over >= 0.9 * base_area:
         return []                      # a 2nd floor over the whole house: roof on top of it
+    # Monitor Barn walk (#38): upper rooms that carry Story-2 windows on their walls
+    # (e.g. clerestory windows on a center monitor loft) are a true 2nd story, not attic
+    # rooms tucked beneath a Story-1 roof slope.
+    for _wd in items or ():
+        if _wd.get('type') != 'window':
+            continue
+        if _item_story(_wd) < 2 and _item_z0(_wd, wall_h) < plate - 6.0:
+            continue
+        try:
+            _mx = (float(_wd.get('x1', 0)) + float(_wd.get('x2', 0))) / 2.0
+            _my = (float(_wd.get('y1', 0)) + float(_wd.get('y2', 0))) / 2.0
+        except (TypeError, ValueError):
+            continue
+        for _cd, _cr in cands:
+            if (((abs(_mx - _cr[0]) <= 6.0 or abs(_mx - _cr[2]) <= 6.0)
+                 and _cr[1] - 6.0 <= _my <= _cr[3] + 6.0)
+                or ((abs(_my - _cr[1]) <= 6.0 or abs(_my - _cr[3]) <= 6.0)
+                    and _cr[0] - 6.0 <= _mx <= _cr[2] + 6.0)):
+                return []
     for d, _r in cands:
         d['_attic'] = True
     pieces = _wing_roof_pieces(items, wall_h, roof_pitch, 0.0)
@@ -6871,6 +6890,194 @@ def _stepped_lower_hip_faces(split, wall_h, roof_pitch, eave_in):
                 g['v'] = list(vs)
                 g['_qa_lower'] = True
                 out.append(g)
+    return out
+
+
+def _stepped_gable_split(items, wall_h, roof_pitch, eave_in):
+    """Monitor Barn Residence walk (#38): rooms-only two-story Gable whose Story 2
+    sits as a rectangular monitor core flanked on opposite sides by 1-story side wings.
+
+    Returns (upper_bbox, [(wing_rect, side), ...]) where side is one of
+    'west', 'east', 'north', 'south', or None when not a stepped monitor gable."""
+    if any(d.get('type') == 'roof' for d in items or ()):
+        return None
+    rooms = _roofed_rooms(items)
+    if not rooms:
+        return None
+    top = max(_item_story(d) for d, _r in rooms)
+    if top < 2:
+        return None
+    s1_rooms = [(d, r) for d, r in rooms if _item_story(d) == 1]
+    if not s1_rooms:
+        return None
+    if any(abs(_item_height(d, wall_h) - float(wall_h)) > 1.5 for d, _r in s1_rooms):
+        return None
+    low = _qa_story_rects(items, 1, roof_pitch)
+    up = _qa_story_rects(items, top, roof_pitch)
+    if not low or not up:
+        return None
+    ux0 = min(r[0] for r in up)
+    uy0 = min(r[1] for r in up)
+    ux1 = max(r[2] for r in up)
+    uy1 = max(r[3] for r in up)
+    ub = (ux0, uy0, ux1, uy1)
+    ub_area = (ux1 - ux0) * (uy1 - uy0)
+    if ub_area < 40.0 * 144.0:
+        return None
+    if _qa_uncovered_rects([ub], up):
+        return None
+    wings = []
+    sides = set()
+    for r in _qa_uncovered_rects(low, up):
+        w, h = r[2] - r[0], r[3] - r[1]
+        if w < 48.0 or h < 48.0 or w * h < 40.0 * 144.0:
+            continue
+        ov_y = min(r[3], uy1) - max(r[1], uy0)
+        ov_x = min(r[2], ux1) - max(r[0], ux0)
+        side = None
+        if abs(r[2] - ux0) <= 1.5 and ov_y >= 0.8 * h:
+            side = 'west'
+        elif abs(r[0] - ux1) <= 1.5 and ov_y >= 0.8 * h:
+            side = 'east'
+        elif abs(r[3] - uy0) <= 1.5 and ov_x >= 0.8 * w:
+            side = 'north'
+        elif abs(r[1] - uy1) <= 1.5 and ov_x >= 0.8 * w:
+            side = 'south'
+        if side:
+            wings.append((r, side))
+            sides.add(side)
+    if not ({'west', 'east'} <= sides or {'north', 'south'} <= sides):
+        return None
+    return ub, wings
+
+
+def _stepped_lower_shed_faces(wings, items, wall_h, upper_plate_z, roof_pitch,
+                              eave_in, ext_half_t, lift=2):
+    """Lower shed/lean-to roofs for 1-story side wings flanking a 2-story monitor core.
+
+    Each wing slopes up from its outer Story-1 eave wall into the Story-2 monitor wall,
+    staying below any Story-2 clerestory windows on that shared wall, with closed
+    triangular end walls, fascia, and soffits."""
+    out = []
+    h = float(wall_h)
+    e = max(0.0, float(eave_in))
+    rk = _rake_overhang(e)
+    fh = FASCIA_H
+    ht = max(0.0, float(ext_half_t))
+    base_sp = max(1.5, min(float(roof_pitch or 6.0), 3.0))
+
+    for r, side in wings:
+        x0, y0, x1, y1 = r
+        run = (x1 - x0) if side in ('west', 'east') else (y1 - y0)
+        if run < 12.0:
+            continue
+        max_z = float(upper_plate_z) - 12.0
+        for wd in items or ():
+            if wd.get('type') != 'window':
+                continue
+            if _item_story(wd) < 2 and _item_z0(wd, h) < h - 6.0:
+                continue
+            try:
+                mx = (float(wd.get('x1', 0)) + float(wd.get('x2', 0))) / 2.0
+                my = (float(wd.get('y1', 0)) + float(wd.get('y2', 0))) / 2.0
+                wh = float(wd.get('height', 36.0) or 36.0)
+            except (TypeError, ValueError):
+                continue
+            on_wall = (
+                (side == 'west' and abs(mx - x1) <= 6.0 and y0 - 6.0 <= my <= y1 + 6.0)
+                or (side == 'east' and abs(mx - x0) <= 6.0 and y0 - 6.0 <= my <= y1 + 6.0)
+                or (side == 'north' and abs(my - y1) <= 6.0 and x0 - 6.0 <= mx <= x1 + 6.0)
+                or (side == 'south' and abs(my - y0) <= 6.0 and x0 - 6.0 <= mx <= x1 + 6.0)
+            )
+            if on_wall:
+                z0 = _item_z0(wd, h)
+                sill_z = z0 + 80.0 - wh
+                max_z = min(max_z, sill_z - 6.0)
+        sp = base_sp
+        if max_z > h + 6.0:
+            sp = min(sp, max(1.0, (max_z - h) / run * 12.0))
+        s = sp / 12.0
+        z_hi = h + run * s
+        z_eave = h - e * s
+
+        wfaces = []
+        if side == 'west':
+            xe = x0 - e
+            _add(wfaces, [(xe, y0 - rk, z_eave), (x1, y0 - rk, z_hi),
+                          (x1, y1 + rk, z_hi), (xe, y1 + rk, z_eave)], 'roof', lift)
+            _add(wfaces, [(xe, y0 - rk, z_eave - fh), (xe, y1 + rk, z_eave - fh),
+                          (xe, y1 + rk, z_eave), (xe, y0 - rk, z_eave)], 'fascia', lift)
+            _add(wfaces, [(xe, y0 - rk, z_eave), (x0, y0 - rk, z_eave),
+                          (x0, y1 + rk, z_eave), (xe, y1 + rk, z_eave)], 'soffit', lift)
+            _add(wfaces, [(xe, y0 - rk, z_eave - fh), (x1, y0 - rk, z_hi - fh),
+                          (x1, y0 - rk, z_hi), (xe, y0 - rk, z_eave)], 'fascia', lift)
+            _add(wfaces, [(xe, y1 + rk, z_eave), (x1, y1 + rk, z_hi),
+                          (x1, y1 + rk, z_hi - fh), (xe, y1 + rk, z_eave - fh)], 'fascia', lift)
+            _add(wfaces, [(xe, y0 - rk, z_eave - fh), (xe, y0, z_eave - fh),
+                          (x1, y0, z_hi - fh), (x1, y0 - rk, z_hi - fh)], 'soffit', lift)
+            _add(wfaces, [(xe, y1, z_eave - fh), (xe, y1 + rk, z_eave - fh),
+                          (x1, y1 + rk, z_hi - fh), (x1, y1, z_hi - fh)], 'soffit', lift)
+            _add(wfaces, [(x0 - ht, y0 - ht, h), (x1, y0 - ht, z_hi),
+                          (x1, y0 - ht, h)], 'gable', lift)
+            _add(wfaces, [(x0 - ht, y1 + ht, h), (x1, y1 + ht, h),
+                          (x1, y1 + ht, z_hi)], 'gable', lift)
+        elif side == 'east':
+            xe = x1 + e
+            _add(wfaces, [(x0, y0 - rk, z_hi), (xe, y0 - rk, z_eave),
+                          (xe, y1 + rk, z_eave), (x0, y1 + rk, z_hi)], 'roof', lift)
+            _add(wfaces, [(xe, y1 + rk, z_eave - fh), (xe, y0 - rk, z_eave - fh),
+                          (xe, y0 - rk, z_eave), (xe, y1 + rk, z_eave)], 'fascia', lift)
+            _add(wfaces, [(x1, y0 - rk, z_eave), (xe, y0 - rk, z_eave),
+                          (xe, y1 + rk, z_eave), (x1, y1 + rk, z_eave)], 'soffit', lift)
+            _add(wfaces, [(x0, y0 - rk, z_hi - fh), (xe, y0 - rk, z_eave - fh),
+                          (xe, y0 - rk, z_eave), (x0, y0 - rk, z_hi)], 'fascia', lift)
+            _add(wfaces, [(x0, y1 + rk, z_hi), (xe, y1 + rk, z_eave),
+                          (xe, y1 + rk, z_eave - fh), (x0, y1 + rk, z_hi - fh)], 'fascia', lift)
+            _add(wfaces, [(x0, y0 - rk, z_hi - fh), (x0, y0, z_hi - fh),
+                          (xe, y0, z_eave - fh), (xe, y0 - rk, z_eave - fh)], 'soffit', lift)
+            _add(wfaces, [(x0, y1, z_hi - fh), (x0, y1 + rk, z_hi - fh),
+                          (xe, y1 + rk, z_eave - fh), (xe, y1, z_eave - fh)], 'soffit', lift)
+            _add(wfaces, [(x0, y0 - ht, h), (x0, y0 - ht, z_hi),
+                          (x1 + ht, y0 - ht, h)], 'gable', lift)
+            _add(wfaces, [(x0, y1 + ht, h), (x1 + ht, y1 + ht, h),
+                          (x0, y1 + ht, z_hi)], 'gable', lift)
+        elif side == 'north':
+            ye = y0 - e
+            _add(wfaces, [(x0 - rk, ye, z_eave), (x1 + rk, ye, z_eave),
+                          (x1 + rk, y1, z_hi), (x0 - rk, y1, z_hi)], 'roof', lift)
+            _add(wfaces, [(x0 - rk, ye, z_eave - fh), (x1 + rk, ye, z_eave - fh),
+                          (x1 + rk, ye, z_eave), (x0 - rk, ye, z_eave)], 'fascia', lift)
+            _add(wfaces, [(x0 - rk, ye, z_eave), (x1 + rk, ye, z_eave),
+                          (x1 + rk, y0, z_eave), (x0 - rk, y0, z_eave)], 'soffit', lift)
+            _add(wfaces, [(x0 - rk, ye, z_eave - fh), (x0 - rk, y1, z_hi - fh),
+                          (x0 - rk, y1, z_hi), (x0 - rk, ye, z_eave)], 'fascia', lift)
+            _add(wfaces, [(x1 + rk, ye, z_eave), (x1 + rk, y1, z_hi),
+                          (x1 + rk, y1, z_hi - fh), (x1 + rk, ye, z_eave - fh)], 'fascia', lift)
+            _add(wfaces, [(x0 - ht, y0 - ht, h), (x0 - ht, y1, h),
+                          (x0 - ht, y1, z_hi)], 'gable', lift)
+            _add(wfaces, [(x1 + ht, y0 - ht, h), (x1 + ht, y1, z_hi),
+                          (x1 + ht, y1, h)], 'gable', lift)
+        elif side == 'south':
+            ye = y1 + e
+            _add(wfaces, [(x0 - rk, y0, z_hi), (x1 + rk, y0, z_hi),
+                          (x1 + rk, ye, z_eave), (x0 - rk, ye, z_eave)], 'roof', lift)
+            _add(wfaces, [(x1 + rk, ye, z_eave - fh), (x0 - rk, ye, z_eave - fh),
+                          (x0 - rk, ye, z_eave), (x1 + rk, ye, z_eave)], 'fascia', lift)
+            _add(wfaces, [(x0 - rk, y1, z_eave), (x1 + rk, y1, z_eave),
+                          (x1 + rk, ye, z_eave), (x0 - rk, ye, z_eave)], 'soffit', lift)
+            _add(wfaces, [(x0 - rk, y0, z_hi - fh), (x0 - rk, ye, z_eave - fh),
+                          (x0 - rk, ye, z_eave), (x0 - rk, y0, z_hi)], 'fascia', lift)
+            _add(wfaces, [(x1 + rk, y0, z_hi), (x1 + rk, ye, z_eave),
+                          (x1 + rk, ye, z_eave - fh), (x1 + rk, y0, z_hi - fh)], 'fascia', lift)
+            _add(wfaces, [(x0 - ht, y0, h), (x0 - ht, y1 + ht, h),
+                          (x0 - ht, y0, z_hi)], 'gable', lift)
+            _add(wfaces, [(x1 + ht, y0, h), (x1 + ht, y0, z_hi),
+                          (x1 + ht, y1 + ht, h)], 'gable', lift)
+        for f in wfaces:
+            if f.get('m') == 'roof':
+                f['pitch'] = sp
+            f['_mon_lower'] = True
+        out.extend(wfaces)
     return out
 
 
@@ -13468,10 +13675,13 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         if shape_raw:
             piece_lay = None
             explicit = []
+        _mon_split = None
         if (not shape_raw and not piece_lay and not explicit and structure != 'pole'
                 and roof_style == 'gable'):
-            # Rooms-only plan: a roof per wing / garage / upper room (ranch walk).
-            explicit = _wing_roof_pieces(items, wall_h, roof_pitch, eave_in) or []
+            _mon_split = _stepped_gable_split(items, wall_h, roof_pitch, eave_in)
+            if not _mon_split:
+                # Rooms-only plan: a roof per wing / garage / upper room (ranch walk).
+                explicit = _wing_roof_pieces(items, wall_h, roof_pitch, eave_in) or []
         if shape_raw:
             raw = shape_raw
         elif piece_lay:
@@ -13499,12 +13709,23 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                         raw = _hip_with_ridged_bays(raw, items, rects, wall_h, roof_pitch,
                                                     eave_in, plate_z, n_stories)
             if raw is None:
-                raw = _roof_faces(bb, plate_z, roof_pitch, roof_style,
-                                  eave_in, n_stories + 1)
-                if structure != 'pole' and roof_style == 'gable':
+                if _mon_split and roof_style == 'gable':
+                    _mon_ub, _mon_wings = _mon_split
                     _ext_t = [w['t'] for w in framed if w.get('ext')]
-                    raw = _house_gable_dress(
-                        raw, bb, (max(_ext_t) / 2.0) if _ext_t else 0.0)
+                    _mon_ht = (max(_ext_t) / 2.0) if _ext_t else 0.0
+                    raw = _roof_faces(_mon_ub, plate_z, roof_pitch, 'gable',
+                                      eave_in, n_stories + 1)
+                    raw = _house_gable_dress(raw, _mon_ub, _mon_ht)
+                    raw = list(raw) + _stepped_lower_shed_faces(
+                        _mon_wings, items, wall_h, plate_z, roof_pitch,
+                        eave_in, _mon_ht, 2)
+                else:
+                    raw = _roof_faces(bb, plate_z, roof_pitch, roof_style,
+                                      eave_in, n_stories + 1)
+                    if structure != 'pole' and roof_style == 'gable':
+                        _ext_t = [w['t'] for w in framed if w.get('ext')]
+                        raw = _house_gable_dress(
+                            raw, bb, (max(_ext_t) / 2.0) if _ext_t else 0.0)
         _gg = (pole or {}).get('glass_gable')
         if _gg in ('front', 'both') and structure != 'pole':
             raw = _glass_gable_ends(raw, items, _gg, bb)     # A-frame walk bug 8
@@ -13547,6 +13768,14 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                                          _roof_piece_plate_z(_ln['rf'], wall_h, items, n_stories))
                 for f in faces[n0:]:
                     f['nofit'] = True
+            elif _mon_split and style == 'gable' and not explicit and not _mixed:
+                _mon_ub, _mon_wings = _mon_split
+                _mon_rects = [(_mon_ub[0], _mon_ub[1], _mon_ub[2], _mon_ub[3], float(plate_z))] + [
+                    (r[0], r[1], r[2], r[3], float(wall_h)) for r, _s in _mon_wings
+                ]
+                _build_plane_frame(faces, raw, bb, plate_z, _mon_rects,
+                                   pitch=roof_pitch, eave_in=eave_in,
+                                   roof_style='gable', rafters=True, chords=True)
             elif style == 'gable' and not explicit and not _mixed:
                 _build_roof_frame(faces, bb, plate_z, roof_pitch, eave_in,
                                   roof_framing=_ROOF_FRAMING,
