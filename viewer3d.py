@@ -6685,6 +6685,143 @@ def _hip_drawn_rects(items, pitch):
     return rects
 
 
+def _qa_story_rects(items, story, pitch):
+    try:
+        base = float(pitch)
+    except (TypeError, ValueError):
+        base = 4.0
+    if base < 0.01:
+        base = 4.0
+    out = []
+    for d, r in _roofed_rooms(items):
+        if _item_story(d) != story:
+            continue
+        p = base
+        rp = d.get('roof_pitch')
+        if rp not in (None, '', 0, 0.0):
+            try:
+                p = float(rp)
+            except (TypeError, ValueError):
+                p = base
+        out.append((r[0], r[1], r[2], r[3], p if p >= 0.01 else base))
+    return out
+
+
+def _qa_uncovered_rects(low, up):
+    """Rectangles of the union of low outside the union of up (grid merge)."""
+    xs = sorted({v for r in low + up for v in (r[0], r[2])})
+    ys = sorted({v for r in low + up for v in (r[1], r[3])})
+    cells = {}
+    for i in range(len(xs) - 1):
+        cx = (xs[i] + xs[i + 1]) / 2.0
+        for j in range(len(ys) - 1):
+            cy = (ys[j] + ys[j + 1]) / 2.0
+            inl = any(r[0] <= cx <= r[2] and r[1] <= cy <= r[3] for r in low)
+            inu = any(r[0] <= cx <= r[2] and r[1] <= cy <= r[3] for r in up)
+            if inl and not inu:
+                cells[(i, j)] = [xs[i], ys[j], xs[i + 1], ys[j + 1]]
+    cols = {}
+    for (i, j), c in sorted(cells.items()):
+        cols.setdefault(i, []).append((j, c))
+    strips = []
+    for i, lst in cols.items():
+        lst.sort()
+        cur = None
+        prev = None
+        for j, c in lst:
+            if cur is not None and prev == j - 1:
+                cur[3] = c[3]
+            else:
+                if cur is not None:
+                    strips.append(cur)
+                cur = list(c)
+            prev = j
+        if cur is not None:
+            strips.append(cur)
+    strips.sort(key=lambda s: (s[1], s[3], s[0]))
+    out = []
+    for s in strips:
+        for o in out:
+            if abs(o[1] - s[1]) < 1e-6 and abs(o[3] - s[3]) < 1e-6 and abs(o[2] - s[0]) < 1e-6:
+                o[2] = s[2]
+                break
+        else:
+            out.append(list(s))
+    return [tuple(o) for o in out]
+
+
+def _stepped_hip_split(items, roof_pitch, eave_in):
+    """Queen Anne Victorian walk (#35): rooms-only two-story Hip whose Story 1 has a
+    1-story projection past the top-story footprint (the east sun bay).
+
+    The Hip was solved from the Story-1 rooms, so the bay was roofed at the upper
+    plate (open bay top below, the upper roof cantilevered over it), and the bay
+    bent the straight skeleton of the L-shaped upper footprint so roof planes met
+    in plan at different heights: a vertical slot in the front hip slope.
+
+    Returns (upper_rects, [(lower_rect, [(axis, limit, keep_ge), ...]), ...]) or None.
+    Only with no drawn roof pieces, a top story >= 2, and a Story-1 projection
+    outside the top story that is a real room (>= 4 ft each way, >= 40 sq ft)."""
+    if any(d.get('type') == 'roof' for d in items or ()):
+        return None
+    rooms = _roofed_rooms(items)
+    if not rooms:
+        return None
+    top = max(_item_story(d) for d, _r in rooms)
+    if top < 2:
+        return None
+    low = _qa_story_rects(items, 1, roof_pitch)
+    up = _qa_story_rects(items, top, roof_pitch)
+    if not low or not up:
+        return None
+    keep = []
+    for r in _qa_uncovered_rects(low, up):
+        w, h = r[2] - r[0], r[3] - r[1]
+        if w < 48.0 or h < 48.0 or w * h < 40.0 * 144.0:
+            continue
+        clips = []
+        for u in up:
+            if min(r[3], u[3]) - max(r[1], u[1]) > 12.0:
+                if abs(r[0] - u[2]) <= 1.5:
+                    clips.append((0, r[0], True))
+                if abs(r[2] - u[0]) <= 1.5:
+                    clips.append((0, r[2], False))
+            if min(r[2], u[2]) - max(r[0], u[0]) > 12.0:
+                if abs(r[1] - u[3]) <= 1.5:
+                    clips.append((1, r[1], True))
+                if abs(r[3] - u[1]) <= 1.5:
+                    clips.append((1, r[3], False))
+        if clips:
+            keep.append((r, clips))
+    if not keep:
+        return None
+    return up, keep
+
+
+def _stepped_lower_hip_faces(split, wall_h, roof_pitch, eave_in):
+    """Lower Hip roof(s) on the Story-1 projection(s) at the Story-1 plate, cut at the
+    upper-story wall they meet so the slope runs up into that wall (no overhang,
+    fascia or soffit inside the upper story)."""
+    out = []
+    for r, clips in split[1]:
+        fs = _hip_roof_faces([(r[0], r[1], r[2], r[3], float(roof_pitch or 6))],
+                             float(wall_h), eave_in, 2)
+        for f in fs:
+            vs = [tuple(float(c) for c in v) for v in f.get('v') or ()]
+            for ax, limit, keep_ge in clips:
+                vs = _clip_poly_half(vs, ax, limit, keep_ge)
+                if not vs:
+                    break
+            if len(vs) >= 3:
+                g = dict(f)
+                g['v'] = list(vs)
+                g['_qa_lower'] = True
+                out.append(g)
+    return out
+
+
+
+
 def _hip_room_rects(items, pitch):
     """Story-1 rooms as (x0, y0, x1, y1, pitch). A deck is not a roof."""
     try:
@@ -13283,7 +13420,10 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         else:
             raw = None
             if roof_style == 'hip':
-                rects = _hip_drawn_rects(items, roof_pitch) or _hip_room_rects(items, roof_pitch)
+                _qa_split = (None if _hip_drawn_rects(items, roof_pitch)
+                             else _stepped_hip_split(items, roof_pitch, eave_in))
+                rects = (_hip_drawn_rects(items, roof_pitch) or (_qa_split[0] if _qa_split else None)
+                         or _hip_room_rects(items, roof_pitch))
                 if rects:
                     raw = _hip_roof_faces(rects, plate_z, eave_in, n_stories + 1)
                     if not any(f.get('m') == 'roof' for f in raw):
@@ -13306,6 +13446,21 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             _snap_soffits_to_walls(raw, (max(_ext_t2) / 2.0) if _ext_t2 else 0.0)
         else:
             _snap_soffits_to_walls(raw, 0.0)
+        if roof_style == 'hip' and not shape_raw and not explicit and not piece_lay:
+            # Queen Anne walk (#35) bug 2: the 1-story projection gets its own Hip
+            # at the Story-1 plate, tied into the upper-story wall.
+            try:
+                _qa_sp2 = (None if _hip_drawn_rects(items, roof_pitch)
+                           else _stepped_hip_split(items, roof_pitch, eave_in))
+                if _qa_sp2:
+                    _qa_low = _stepped_lower_hip_faces(_qa_sp2, wall_h, roof_pitch, eave_in)
+                    for f in _qa_low:
+                        f['detail'] = detail
+                        if mac_rgb and f.get('m') in ('roof', 'ridge') and not f.get('rgb'):
+                            f['rgb'] = mac_rgb
+                    raw = list(raw) + _qa_low
+            except Exception:
+                _crash_log.note_swallowed('viewer3d._stepped_lower_hip_faces')
         for f in raw:
             f['detail'] = detail
             if mac_rgb and f.get('m') in ('roof', 'ridge') and not f.get('rgb'):
@@ -13333,7 +13488,10 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             else:
                 rects = None
                 if style == 'hip' and not explicit and not wing_shape and not _mixed:
+                    _qa_split_f = (None if _hip_drawn_rects(items, roof_pitch)
+                                   else _stepped_hip_split(items, roof_pitch, eave_in))
                     rects = ([r[:4] for r in _hip_drawn_rects(items, roof_pitch)]
+                             or ([tuple(r[:4]) for r in _qa_split_f[0]] if _qa_split_f else None)
                              or [r[:4] for r in _hip_room_rects(items, roof_pitch)] or None)
                 n0 = len(faces)
                 # Stick hips the takeoff frames (house / garage masses): the same
@@ -13343,6 +13501,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 if style == 'hip' and not explicit and not wing_shape and not _mixed:
                     hip_groups = _hip_groups_for_3d(
                         items, _hip_drawn_rects(items, roof_pitch)
+                        or (_qa_split_f[0] if _qa_split_f else None)
                         or _hip_room_rects(items, roof_pitch), kind)
                 # Roofs framed per drawn piece: the takeoff's ceiling joists,
                 # room to room (wall to wall) under each clipped piece at that

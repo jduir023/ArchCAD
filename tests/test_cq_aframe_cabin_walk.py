@@ -87,11 +87,11 @@ def test_preset_33_bundled_and_listed(win):
     assert ("Modern A-Frame Cabin", "modern-aframe-cabin.acad") in drawing_library.HOUSE_PRESETS
     presets = drawing_library.list_house_presets()
     names = [n for n, _p in presets]
-    assert len(presets) == 33, names
+    assert len(presets) == 34, names
     assert "Modern A-Frame Cabin" in names
     pairs = [(a.text(), a.data()) for a in win._house_presets_menu.actions()]
     assert ("Modern A-Frame Cabin", "modern-aframe-cabin.acad") in pairs
-    assert len(pairs) == 33
+    assert len(pairs) == 34
 
 
 def test_preset_33_opens(win):

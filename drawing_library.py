@@ -698,6 +698,7 @@ HOUSE_PRESETS: tuple[tuple[str, str], ...] = (
     ('Walkout Ranch', 'walkout-ranch.acad'),
     ('Wrap-Around Porch Farmhouse', 'wrap-around-porch-farmhouse.acad'),
     ('Modern A-Frame Cabin', 'modern-aframe-cabin.acad'),
+    ('Queen Anne Victorian', 'queen-anne-victorian.acad'),
 )
 
 
