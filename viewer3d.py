@@ -8769,6 +8769,45 @@ def _drawn_deck_frame(house_bb, bb, tol=30.0):
     return fr
 
 
+def _deck_outer_enclosed(fr, house_items, tol=6.0):
+    """Walk #39 (Appalachian Dogtrot Cabin): True when a deck/porch's outer edge
+    butts against another 1st-story house room (a breezeway sandwiched between
+    two pens), so its cover spans wall-to-wall on two ledgers instead of placing
+    posts, beam, and overhang inside the opposite room."""
+    if not fr or not house_items:
+        return False
+    sx = bool(fr['side_x'])
+    outer = float(fr['outer'])
+    a0, a1 = sorted((float(fr['along0']), float(fr['along1'])))
+    L = a1 - a0
+    if L < 12.0:
+        return False
+    import takeoff_rules as _dd
+    covered = 0.0
+    for d in house_items:
+        if not isinstance(d, dict) or d.get('type') != 'room':
+            continue
+        if _dd.stored_kind(d) in ('Deck', 'Porch', 'Patio'):
+            continue
+        if _item_story(d) != 1:
+            continue
+        rx0, ry0 = float(d.get('x', 0.0)), float(d.get('y', 0.0))
+        rx1, ry1 = rx0 + float(d.get('w', 0.0)), ry0 + float(d.get('h', 0.0))
+        if sx:
+            edge = rx1 if fr['outward'] < 0 else rx0
+            if abs(edge - outer) <= tol:
+                ov = min(a1, ry1) - max(a0, ry0)
+                if ov > 0:
+                    covered += ov
+        else:
+            edge = ry1 if fr['outward'] < 0 else ry0
+            if abs(edge - outer) <= tol:
+                ov = min(a1, rx1) - max(a0, rx0)
+                if ov > 0:
+                    covered += ov
+    return covered >= 0.5 * L
+
+
 def _room_cover(room, plan_cover):
     """H-plan walk bug 4: a deck / porch room's own cover (its 'deck_cover'), else the
     plan-wide Deck cover."""
@@ -8948,6 +8987,36 @@ def _wrap_miter_covers(faces, seams, covers):
             seam_at = float(sm['at'])
             hs, ow = float(fr['house']), float(fr['outward'])
             ohs, oow = float(ofr['house']), float(ofr['outward'])
+            # Walk #39 (Appalachian Dogtrot Cabin): a T-junction (where this deck
+            # continues past both ends of the seam, or the other deck is a breezeway
+            # enclosed between two house rooms) is not an L-corner; keep this porch
+            # unbroken and trim only the other cover's overhang back to the seam.
+            ra0, ra1 = sorted((float(fr['along0']), float(fr['along1'])))
+            if ((ra0 < float(sm['lo']) - 12.0 and ra1 > float(sm['hi']) + 12.0)
+                    or ofr.get('enclosed_outer')):
+                side_other = -1.0 if e_self in ('x1', 'y1') else 1.0
+                cuts.setdefault(id(other), []).append((
+                    [lambda p, k=k, seam_at=seam_at, side_other=side_other: (p[k] - seam_at) * side_other,
+                     lambda p, m=m, lo=sm['lo']: p[m] - lo,
+                     lambda p, m=m, hi=sm['hi']: hi - p[m]],
+                    lambda p: -1.0))
+                # Also clamp/drop vertical edge faces of 'other' that poke past seam_at
+                # (their XY area is 0 so _wrap_split skips them).
+                for ii in range(ocov[0], ocov[1]):
+                    ff = faces[ii]
+                    if not isinstance(ff, dict) or 'v' not in ff:
+                        continue
+                    fvs = [tuple(float(q) for q in v[:3]) for v in ff['v']]
+                    if _poly_area_xy(fvs) > 0.01:
+                        continue
+                    if not any(sm['lo'] - 1.0 <= v[m] <= sm['hi'] + 1.0 for v in fvs):
+                        continue
+                    if all((v[k] - seam_at) * side_other > 0.05 for v in fvs):
+                        ff['_drop_t_seam'] = True
+                    elif any((v[k] - seam_at) * side_other > 0.05 for v in fvs):
+                        ff['v'] = [tuple(seam_at if kk == k and (v[k] - seam_at) * side_other > 0.05
+                                         else v[kk] for kk in range(3)) for v in fvs]
+                continue
             # this deck (runs along the seam): mitre inside the seam stretch
             region = [lambda p, m=m, lo=sm['lo']: p[m] - lo,
                       lambda p, m=m, hi=sm['hi']: hi - p[m]]
@@ -8972,7 +9041,12 @@ def _wrap_miter_covers(faces, seams, covers):
                 f = faces[i]
                 if not isinstance(f, dict) or 'v' not in f:
                     continue
+                if f.get('detail') in ('coverrafter', 'coverpost') or f.get('m') == 'foundation':
+                    continue
                 vs = [tuple(float(q) for q in v[:3]) for v in f['v']]
+                k_vals = [v[k] for v in vs]
+                if max(k_vals) - min(k_vals) < 6.0:
+                    continue
                 if not any((v[k] - seam_at) * side_other < -0.5 for v in vs):
                     continue
                 nv = []
@@ -9019,6 +9093,8 @@ def _wrap_miter_covers(faces, seams, covers):
             block.append(faces[i])
             i += 1
         for f in block:
+            if f.pop('_drop_t_seam', False):
+                continue
             pieces = [[tuple(float(q) for q in v[:3]) for v in f['v']]]
             changed = False
             for region, keep in cuts.get(key, []):
@@ -9081,46 +9157,60 @@ def _add_deck_cover(faces, fr, cfg, wall_h, grade, deck_h_in=None):
             _tag_faces(faces, st, det, rgb)
 
     zb, zl, bd, ps = cp['z_beam'], cp['z_ledger'], dc.BEAM_DEPTH_IN, dc.POST_IN
+    enclosed = bool(fr.get('enclosed_outer'))
     beam_s = D + ps / 2.0 + 1.0               # post / beam line just outside the rim
-    end_s = beam_s + dc.OVERHANG_IN
-    for a in cp['posts']:
-        box(beam_s - 6.0, beam_s + 6.0, a - 6.0, a + 6.0, grade - 1.0, grade + 2.0, 'foundation')
-        box(beam_s - ps / 2, beam_s + ps / 2, a - ps / 2, a + ps / 2, grade + 2.0, zb - bd,
-            'cover_frame', 'coverpost')
-        _tally('cover_post')
-    box(beam_s - 1.5, beam_s + 1.5, -6.0, L + 6.0, zb - bd, zb, 'cover_frame')
+    end_s = D if enclosed else beam_s + dc.OVERHANG_IN
+    if not enclosed:
+        for a in cp['posts']:
+            box(beam_s - 6.0, beam_s + 6.0, a - 6.0, a + 6.0, grade - 1.0, grade + 2.0, 'foundation')
+            box(beam_s - ps / 2, beam_s + ps / 2, a - ps / 2, a + ps / 2, grade + 2.0, zb - bd,
+                'cover_frame', 'coverpost')
+            _tally('cover_post')
+        box(beam_s - 1.5, beam_s + 1.5, -6.0, L + 6.0, zb - bd, zb, 'cover_frame')
     if cp['style'] == 'awning':
         rd = cp['rdepth']
         box(0.0, 1.5, 0.0, L, zl - 7.25, zl, 'cover_frame')                    # ledger
         box(0.0, 0.3, 0.0, L, zl, zl + 4.0, 'sill', 'threshold', '#b9bec2')     # flashing
+        if enclosed:
+            box(D - 1.5, D, 0.0, L, zl - 7.25, zl, 'cover_frame')               # opposite-wall ledger
+            box(D - 0.3, D, 0.0, L, zl, zl + 4.0, 'sill', 'threshold', '#b9bec2')
         ztb = zb + rd
 
         def ztop(s):
-            return zl + (ztb - zl) * (s / beam_s)
+            return zl if enclosed else zl + (ztb - zl) * (s / beam_s)
+        r_end = D - 1.5 if enclosed else end_s
         for a in cp['rafters']:
             st = len(faces)
-            _sloped_board(faces, P(1.5, a, ztop(1.5)), P(end_s, a, ztop(end_s)), 1.5, rd,
+            _sloped_board(faces, P(1.5, a, ztop(1.5)), P(r_end, a, ztop(r_end)), 1.5, rd,
                           -1e4, 'cover_frame')
             _tag_faces(faces, st, 'coverrafter')
         lift = 0.0
         for s in cp['purlins']:
-            s_ = min(max(s, 3.0), end_s - 2.0)
+            if enclosed and s > D - 3.0:
+                continue
+            s_ = min(max(s, 3.0), (D - 3.0) if enclosed else (end_s - 2.0))
             z = ztop(s_)
             box(s_ - 1.75, s_ + 1.75, 0.0, L, z, z + 1.5, 'cover_frame')
             lift = 1.5
         mat, det = {'metal': ('roof', 'metal'), 'shingles': ('roof', None),
                     'polycarbonate': ('glass', None)}[cp['roofing']]
         st = len(faces)
+        roof_end = D if enclosed else end_s + 1.0
         _sloped_board(faces, P(0.0, L / 2.0, ztop(0.0) + lift + 0.5),
-                      P(end_s + 1.0, L / 2.0, ztop(end_s + 1.0) + lift + 0.5), L + 2.0, 0.5,
+                      P(roof_end, L / 2.0, ztop(roof_end) + lift + 0.5), L + 2.0, 0.5,
                       -1e4, mat)
         if det:
             _tag_faces(faces, st, det)
     else:
         box(0.0, 1.5, 0.0, L, zb, zb + 7.25, 'cover_frame')                     # ledger
+        if enclosed:
+            box(D - 1.5, D, 0.0, L, zb, zb + 7.25, 'cover_frame')
+        r_end = D - 1.5 if enclosed else end_s
         for a in cp['rafters']:
-            box(1.5, end_s, a - 0.75, a + 0.75, zb, zb + 7.25, 'cover_frame', 'coverrafter')
+            box(1.5, r_end, a - 0.75, a + 0.75, zb, zb + 7.25, 'cover_frame', 'coverrafter')
         for s in cp['slats']:
+            if enclosed and s > D - 1.5:
+                continue
             box(s - 0.75, s + 0.75, -12.0, L + 12.0, zb + 7.25, zb + 8.75, 'cover_frame', 'coverslat')
     return cp
 
@@ -14182,6 +14272,8 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                     if _cv and primary and _lay and not _lay.get('patio') and not _has_roof:
                         _frk = _drawn_deck_frame(primary['bb'], _lay['bb'])
                         if _frk:
+                            if _deck_outer_enclosed(_frk, _house):
+                                _frk['enclosed_outer'] = True
                             _wrap_cover_slot(_wrap_covers, _dr, len(faces))
                             _add_deck_cover(faces, _frk, _cv, wall_h, _grade_z(kind),
                                             deck_h_in=float(_lay['height_in']))
