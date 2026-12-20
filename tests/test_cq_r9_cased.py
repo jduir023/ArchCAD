@@ -19,7 +19,7 @@ from items import (
 from canvas import CADCanvas
 from estimator import EstimatorSettings, MaterialEstimator
 
-REVIEW_DIR = Path(r"C:\Users\Jduir\wren-walk\denncad-20261127\cqr9-cased")
+REVIEW_DIR = Path(r"E:\Moved-from-C\C\Users\Jduir\wren-walk\denncad-20261127\cqr9-cased")
 WIDTHS = (24, 36, 48, 72)
 
 

@@ -17,7 +17,7 @@ from items import (
 from canvas import CADCanvas
 from items import WallItem
 
-REVIEW_DIR = Path(r"C:\Users\Jduir\wren-walk\denncad-20261127\cqr10-declutter")
+REVIEW_DIR = Path(r"E:\Moved-from-C\C\Users\Jduir\wren-walk\denncad-20261127\cqr10-declutter")
 
 
 def _opaque_count(img: QImage) -> int:

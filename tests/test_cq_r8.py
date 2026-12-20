@@ -14,7 +14,7 @@ def _fdn_z(faces):
     return (min(zs), max(zs)) if zs else None
 
 
-WREN = Path(r"C:\Users\Jduir\wren-walk\denncad-20261127\wren-test-house-20261127.acad")
+WREN = Path(r"E:\Moved-from-C\C\Users\Jduir\wren-walk\denncad-20261127\wren-test-house-20261127.acad")
 if not WREN.is_file():
     WREN = Path(__file__).resolve().parents[1] / "test_data" / "wren-test-house-20261127.acad"
 

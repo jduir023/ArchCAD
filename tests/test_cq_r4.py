@@ -7,7 +7,7 @@ import tempfile
 from PySide6.QtWidgets import QMainWindow
 
 
-HOUSE = Path(r"C:\Users\Jduir\wren-walk\denncad-20261127\wren-test-house-20261127.acad")
+HOUSE = Path(r"E:\Moved-from-C\C\Users\Jduir\wren-walk\denncad-20261127\wren-test-house-20261127.acad")
 
 
 def _house_story_pattern():
