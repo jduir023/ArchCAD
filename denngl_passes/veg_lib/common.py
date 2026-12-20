@@ -322,6 +322,7 @@ class Site:
     access: list = field(default_factory=list)      # rects of each door's stairs / deck / porch / awning
     plants: list = field(default_factory=list)      # plan-drawn trees / shrubs (scene3d.Scene.plants)
     region: str | None = None           # QB-5b A23 planting region (veg_lib.region; None = default)
+    deck_tris: object = None            # (N, 3, 2) plan triangles of decks / porches / rails / deck stairs (service-drop keep-out)
 
     def rng(self, salt: str):
         return np.random.default_rng((self.seed ^ zlib.crc32(salt.encode())) & 0xFFFFFFFF)
@@ -413,6 +414,31 @@ def _walls_from_rects(rects, z0s, z1s, center):
     return out
 
 
+
+DECK_PROP_PARTS = ('deck', 'deck_frame', 'porch', 'rail', 'stair', 'stairs', 'deck_stair', 'door_access')
+
+
+def deck_triangles(meshes):
+    """(N, 3, 2) plan triangles of every deck / porch / railing / deck-stair mesh (CQ Walk #34:
+    the service mast / meter must not stand on a deck, porch or its railing)."""
+    out = []
+    for m in meshes or ():
+        if getattr(m, 'pick_only', False):
+            continue
+        if str(getattr(m, 'part', '') or '').lower() not in DECK_PROP_PARTS:
+            continue
+        v = np.asarray(getattr(m, 'verts', None) if getattr(m, 'verts', None) is not None else [], 'f8')
+        if not len(v):
+            continue
+        import quick_frame as _qf
+        p2 = _qf.world_to_plan_np(v[:, :3])[:, :2]
+        idx = getattr(m, 'index', None)
+        idx = np.asarray(idx if idx is not None else [], 'i8')
+        idx = idx[:len(idx) // 3 * 3].reshape(-1, 3)
+        if len(idx):
+            out.append(p2[idx])
+    return np.concatenate(out) if out else np.zeros((0, 3, 2))
+
 def site_from_scene(scene, scatter=None) -> Site | None:
     """Plan-space site summary for a scene3d.Scene (read only).  None when the scene
     has no ground-reaching geometry."""
@@ -497,7 +523,8 @@ def site_from_scene(scene, scatter=None) -> Site | None:
                 access=[tuple(r) for r in ((layout or {}).get('access') if layout and 'access' in layout
                                             else yard.access_rects(meshes)) or []],
                 plants=list(getattr(scene, 'plants', None) or []),
-                region=_region_of(scene))
+                region=_region_of(scene),
+                deck_tris=deck_triangles(meshes))
 
 
 def _region_of(scene):

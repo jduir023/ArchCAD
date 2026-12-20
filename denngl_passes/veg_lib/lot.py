@@ -779,6 +779,114 @@ def _drop_pick(site, pole, items):
     return best
 
 
+
+# -- CQ Walk #34: service mast / meter off decks, porches and their railings ---------------
+# The site's wall list is built from plan rects of every ground-reaching mesh, so a deck or
+# porch railing (or the bounding box of an L-shaped deck) can become an "exterior wall" and
+# the mast / meter then stands on the railing or inside the deck (Modern A-Frame Cabin:
+# front 28' x 6' deck).  When the normal pick lands within DECK_DROP_CLEAR of deck / porch /
+# rail geometry, pick again keeping every candidate that far off decks and within
+# WALL_NEAR_SOLID of the building itself.
+DECK_DROP_CLEAR = 6.0     # mast / meter wall point this far (plan inches) off any deck / porch / rail
+DECK_DROP_TRIGGER = 4.5   # re-pick only when the normal pick is this close (railing outer faces sit ~1-4 in off)
+WALL_NEAR_SOLID = 12.0    # ... and no farther than this from the building outline
+DROP_OPENING_CLEAR = 12.0 # prefer a spot this far from doors / windows on the same wall
+
+
+def deck_dist(site, x, y):
+    """Plan distance from (x, y) to the nearest deck / porch / rail triangle (1e9 when none)."""
+    T = getattr(site, 'deck_tris', None)
+    if T is None:
+        return 1e9
+    T = np.asarray(T, 'f8')
+    if not len(T):
+        return 1e9
+    p = np.array((float(x), float(y)))
+    a, b, c = T[:, 0], T[:, 1], T[:, 2]
+    best = np.full(len(T), np.inf)
+    for u, v in ((a, b), (b, c), (c, a)):
+        d = v - u
+        L2 = (d * d).sum(1)
+        t = np.clip(((p - u) * d).sum(1) / np.maximum(L2, 1e-12), 0.0, 1.0)
+        t[L2 < 1e-12] = 0.0
+        best = np.minimum(best, np.hypot(*(p - (u + d * t[:, None])).T))
+    cr = lambda u, v: (v[:, 0] - u[:, 0]) * (p[1] - u[:, 1]) - (v[:, 1] - u[:, 1]) * (p[0] - u[:, 0])
+    c1, c2, c3 = cr(a, b), cr(b, c), cr(c, a)
+    area2 = np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (b[:, 1] - a[:, 1]))
+    inside = (((c1 >= 0) & (c2 >= 0) & (c3 >= 0)) | ((c1 <= 0) & (c2 <= 0) & (c3 <= 0))) & (area2 > 1.0)
+    best[inside] = 0.0
+    return float(best.min())
+
+
+def _solid_dist(site, x, y):
+    from .yard import poly_dist
+    S = list(getattr(site, 'solids', None) or ())
+    if not S:
+        return 0.0
+    return float(poly_dist(float(x), float(y), S))
+
+
+def _opening_dist(site, x, y):
+    best = 1e9
+    for r in getattr(site, 'drop_openings', None) or ():
+        dx = max(r[0] - x, 0.0, x - r[2])
+        dy = max(r[1] - y, 0.0, y - r[3])
+        best = min(best, math.hypot(dx, dy))
+    return best
+
+
+def drop_on_deck(site, drop):
+    """True if the service drop's wall point sits on / within DECK_DROP_CLEAR of a deck, porch or railing."""
+    if site is None or drop is None:
+        return False
+    f = drop['face']
+    return deck_dist(site, f[0], f[1]) <= DECK_DROP_TRIGGER
+
+
+def _drop_pick_clear(site, pole, items, openings=True, facing=True):
+    """Like _drop_pick, but every candidate must be DECK_DROP_CLEAR off decks / porches / rails and
+    within WALL_NEAR_SOLID of the building; with openings also DROP_OPENING_CLEAR off doors /
+    windows; with facing False a wall that does not face the pole may be used."""
+    from .yard import access_dist, ACCESS_CLEAR
+    best = None
+    for w, s0, s1 in items:
+        a, b = np.asarray(w.a, 'f8')[:2], np.asarray(w.b, 'f8')[:2]
+        ab = b - a
+        Lw = float(np.linalg.norm(ab))
+        if Lw < 24.0:
+            continue
+        n = np.asarray(w.n, 'f8')[:2]
+        n = n / max(float(np.linalg.norm(n)), 1e-9)
+        if s0 <= 0.0 and s1 >= Lw:
+            lo, hi = (CORNER_IN / Lw, 1.0 - CORNER_IN / Lw) if Lw > 2 * CORNER_IN + 1.0 else (0.15, 0.85)
+        else:
+            lo, hi = max(s0, CORNER_IN) / Lw, min(s1, Lw - CORNER_IN) / Lw
+            if hi - lo < 6.0 / Lw:
+                lo = hi = 0.5 * (s0 + s1) / Lw
+        t = float(np.clip(np.dot(pole - a, ab) / (Lw * Lw), lo, hi))
+        cands = sorted(set([t] + [float(c) for c in np.linspace(lo, hi, max(3, int(Lw / 6.0)))]),
+                       key=lambda c: abs(c - t))
+        for c in cands:
+            pnt = a + ab * c
+            x, y = float(pnt[0]), float(pnt[1])
+            if access_dist(site, x, y) < ACCESS_CLEAR:
+                continue
+            if deck_dist(site, x, y) <= DECK_DROP_CLEAR:
+                continue
+            if _solid_dist(site, x, y) > WALL_NEAR_SOLID:
+                continue
+            if openings and _opening_dist(site, x, y) < DROP_OPENING_CLEAR:
+                continue
+            outward = float(np.dot(pole - pnt, n))
+            if facing and outward <= 6.0:
+                continue
+            d = float(np.linalg.norm(pole - pnt))
+            key = (d, -outward / max(d, 1e-9))
+            if best is None or key < best[0]:
+                best = (key, w, pnt, n)
+            break
+    return best
+
 def service_drop(site):
     """Route the drop from the pole to a weatherhead on the roof edge of the wall
     facing the pole, then a riser down that wall to the meter.  None when the site
@@ -802,6 +910,15 @@ def service_drop(site):
     best = _drop_pick(site, pole, eave_items) or _drop_pick(site, pole, any_items)
     if best is None:
         return None
+    _dt = getattr(site, 'deck_tris', None)
+    if _dt is not None and len(_dt) and deck_dist(site, float(best[2][0]), float(best[2][1])) <= DECK_DROP_TRIGGER:
+        # CQ Walk #34: the normal pick landed on a deck / porch / railing -> re-pick on the building
+        for _op, _fc in ((True, True), (False, True), (True, False), (False, False)):
+            alt = (_drop_pick_clear(site, pole, eave_items, _op, _fc)
+                   or _drop_pick_clear(site, pole, any_items, _op, _fc))
+            if alt is not None:
+                best = alt
+                break
     _key, w, p, n = best
     eave_z = _eave_z(site, w, p)
     att = np.array((p[0] + n[0] * EAVE_OUT, p[1] + n[1] * EAVE_OUT,
