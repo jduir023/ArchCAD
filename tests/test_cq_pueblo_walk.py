@@ -4,9 +4,13 @@ Walk #40 on 0387158 found 2 site issues on a Pueblo Revival Adobe (flat
 low-slope stepped parapet roofs, smooth stucco):
 - LOW/MEDIUM: the utility mast and meter sat beside the east master bedroom
   window shutter, and the overhead service wire crossed the window.
-- LOW: the east walkway was reported as stopping short of the front portal
-  porch stair landing. Wren's 152.png front view shows the stair landing pad
-  continuous with the east driveway concrete, with no grass between them.
+- LOW: the east concrete walkway (the sidewalk strip on the east, running
+  north from the driveway past the porch stairs) ends in grass instead of
+  connecting into the front portal porch stair landing. The stair landing pad
+  itself meets the driveway, but that does not join the east walkway to the
+  landing. A walk along the north edge of the driveway now runs from the
+  landing pad (232, 72, 268, 120) to the east sidewalk (west edge x 445.75),
+  so that walkway ends on the landing.
 
 Fix: on a parapet-roof house, a mast that stands beside a shutter (between
 SHUTTER_NEAR and SHUTTER_CLEAR) is moved to a real exterior wall face clear of
@@ -142,28 +146,68 @@ def _gap(a, b):
     return (dx * dx + dy * dy) ** 0.5
 
 
-def test_pueblo_portal_stair_landing_meets_drive_or_walk(win):
+def _portal_landing(sc):
     import numpy as np
-    import quick_frame as qf
-    sc, site, _faces = _scene(win)
-    # east-facing portal stair: deck triangles east of the east wall, low at the outer end
-    xs = []
-    ys = []
+    boxes = []
     for m in sc.meshes:
-        if str(getattr(m, "part", "")) != "deck":
+        if str(getattr(m, "part", "")) != "foundation":
             continue
-        v = np.asarray(m.verts, "f8")
-        v = v.reshape(-1, 3) if v.ndim == 1 else v[:, :3]
-        p = qf.world_to_plan_np(v[:, :3])
-        sel = p[:, 0] > 200.0
-        xs.extend(p[sel][:, 0].tolist())
-        ys.extend(p[sel][:, 1].tolist())
-    assert xs, "no portal stair east of the east wall"
-    landing = (max(xs) - 2.0, min(ys), max(xs) + 2.0, max(ys))
+        v = np.asarray(m.verts, "f8").reshape(-1, m.verts.shape[-1] if np.asarray(m.verts).ndim > 1 else 3)
+        # mesh verts are (x, height, plan y)
+        p = np.stack([v[:, 0], v[:, 2], v[:, 1]], 1)
+        idx = np.asarray(m.index, "i8")
+        idx = idx[:len(idx) // 3 * 3].reshape(-1, 3)
+        parent = list(range(len(idx)))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        key = {}
+        for ti, tri in enumerate(idx):
+            for vi in tri:
+                k = tuple(np.round(p[vi], 1))
+                if k in key:
+                    parent[find(ti)] = find(key[k])
+                else:
+                    key[k] = ti
+        groups = {}
+        for ti, tri in enumerate(idx):
+            groups.setdefault(find(ti), []).append(tri)
+        for g in groups.values():
+            pts = p[np.unique(np.asarray(g).ravel())]
+            box = tuple(float(x) for x in (pts[:, 0].min(), pts[:, 1].min(), pts[:, 0].max(), pts[:, 1].max()))
+            # portal stair landing pad, east of the stair bottom (x 232..268, y 72..120)
+            if box[0] > 220.0 and box[2] < 280.0 and box[1] > 60.0 and box[3] < 130.0:
+                boxes.append(box)
+    return boxes
+
+
+def test_pueblo_east_walkway_end_meets_portal_stair_landing(win):
+    """The east walkway must end on the portal stair landing.
+
+    Before the fix the east sidewalk ran north from the driveway and ended in
+    grass (y 519.75), and no walk reached the landing pad. The landing only
+    touched the driveway, which the old check accepted. This test looks at the
+    walk slabs themselves: one walk must touch the landing pad and also touch
+    the east sidewalk, and its west end must lie on the landing. It fails on
+    the old geometry, where the walks were only the rear path ending at the
+    south edge of the drive.
+    """
+    sc, site, _faces = _scene(win)
+    pads = _portal_landing(sc)
+    assert len(pads) == 1, pads
+    landing = pads[0]
     hard = site.hard
-    slabs = []
-    if hard.get("drive") is not None:
-        slabs.append(tuple(hard["drive"]))
-    slabs.extend(tuple(w) for w in hard.get("walks") or ())
-    assert slabs
-    assert min(_gap(landing, s) for s in slabs) <= 1.0, (landing, slabs)
+    walks = [tuple(map(float, w)) for w in hard.get("walks") or ()]
+    sidewalk = hard.get("sidewalk")
+    assert sidewalk is not None
+    sidewalk = tuple(map(float, sidewalk))
+    joined = [w for w in walks if _gap(w, landing) <= 1.0 and _gap(w, sidewalk) <= 1.0]
+    assert joined, (landing, walks, sidewalk)
+    for w in joined:
+        # west end of that walk lies on the landing pad
+        assert w[0] <= landing[2] + 1.0 and w[0] >= landing[0] - 1.0, (w, landing)
+        assert w[1] <= landing[3] + 1.0 and w[3] >= landing[1] - 1.0, (w, landing)

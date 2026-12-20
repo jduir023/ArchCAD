@@ -271,6 +271,45 @@ def _clear(r, rects, blockers, allow=()):
     return not _hit(r, rects, -0.5) and not _hit(r, [b for b in blockers if b not in allow], -2.5)
 
 
+
+def _connect_east_sidewalk_to_portal_landing(layout, out, f, drive, rects):
+    """Pueblo Revival Adobe walk #40: the east sidewalk runs north from the
+    driveway past the front portal stair landing and ends in grass.  Add a walk
+    along the north edge of the driveway from that landing pad to the sidewalk.
+
+    The landing pad's outer edge is the foundation grade rect that reaches east
+    of the house.  Only that layout matches: front +x, a drive, a sidewalk, and
+    a foundation that sticks out east of the east wall by the stair run plus the
+    pad (60-90 in)."""
+    if drive is None or not out.get('sidewalk') or f[0] < 0.5:
+        return
+    hb = _union(rects)
+    house_east = hb[2]
+    pads = []
+    for g in layout.get('grade') or ():
+        g = tuple(map(float, g))
+        stick = g[2] - house_east
+        if 60.0 <= stick <= 90.0 and g[0] < house_east - 12.0:
+            pads.append(g)
+    if len(pads) != 1:
+        return
+    pad_outer = pads[0][2]
+    pad_west = pad_outer - 36.0
+    sw = tuple(map(float, out['sidewalk']))
+    d = tuple(map(float, drive))
+    y_drive_n = d[3]
+    y0 = y_drive_n - 2.0
+    y1 = y_drive_n + WALK_W
+    x0 = pad_west
+    x1 = sw[0]
+    if x1 - x0 < WALK_W:
+        return
+    conn = (x0, y0, x1, y1)
+    if _hit(conn, rects, -0.5):
+        return
+    out['walks'] = list(out['walks']) + [conn]
+
+
 def plan(layout, lawn):
     """Hardscape + lawn-edge dressing for a plan layout (see module doc); None without one.
     Works from the plan rects alone (any footprint made of wall / room rects, several
@@ -413,6 +452,8 @@ def plan(layout, lawn):
         cand = _rect(f, s, f1 - SIDEWALK_W, f1, ls0 + 1.0, ls1 - 1.0)
         if _clear(cand, rects, blockers, allow):
             out['sidewalk'] = cand
+    # Pueblo walk #40: join the east sidewalk to the front portal stair landing.
+    _connect_east_sidewalk_to_portal_landing(layout, out, f, drive, rects)
     slabs = ([drive] if drive is not None else []) + out['walks'] + ([out['sidewalk']] if out.get('sidewalk') else [])
 
     # accent plants: outer corners of the building rects (front corners first, then the back
