@@ -435,35 +435,50 @@ def _add_beam(faces: list[dict], p0, p1, width_in: float = 1.5, depth_in: float 
 
 def build_shed_4way_faces(minx: float, miny: float, maxx: float, maxy: float,
                           plate_z: float, pitch: float, eave: float, lift: int,
-                          slope_dir: int = 0) -> list[dict]:
+                          slope_dir: int = 0,
+                          eave_hi: float | None = None,
+                          eave_side_lo: float | None = None,
+                          eave_side_hi: float | None = None) -> list[dict]:
     """Single-slope shed roof rising in any of 4 directions:
       0 = low S (maxy), high N (miny)
       1 = low W (minx), high E (maxx)
       2 = low N (miny), high S (maxy)
       3 = low E (maxx), high W (minx)
     Includes roof plane, fascia, soffit, high wall, and both rake side triangles.
+    When eave_hi=0.0 (high edge abuts an adjacent roof section), the roof stops
+    flush at the high wall with no overhang poking into the host roof.
     """
     faces: list[dict] = []
     s = max(0.01, float(pitch)) / 12.0
     e = max(0.0, float(eave))
+    eh = e if eave_hi is None else max(0.0, float(eave_hi))
+    es_lo = e if eave_side_lo is None else max(0.0, float(eave_side_lo))
+    es_hi = e if eave_side_hi is None else max(0.0, float(eave_side_hi))
     h = float(plate_z)
     d = int(slope_dir or 0) % 4
     fh = 7.5
 
     if d == 0:
-        # Low at maxy (South), high at miny (North)
+        # Low at maxy (South), high at miny (North); side_lo = West (minx), side_hi = East (maxx)
         rise = (maxy - miny) * s
         ze, zh = h - e * s, h + rise
-        zt = zh + e * s
-        _add_face(faces, [(minx - e, maxy + e, ze), (maxx + e, maxy + e, ze),
-                          (maxx + e, miny - e, zt), (minx - e, miny - e, zt)], 'roof', lift)
-        _add_face(faces, [(minx - e, maxy + e, ze - fh), (maxx + e, maxy + e, ze - fh),
-                          (maxx + e, maxy + e, ze), (minx - e, maxy + e, ze)], 'fascia', lift)
-        _add_face(faces, [(minx - e, miny - e, zt - fh), (maxx + e, miny - e, zt - fh),
-                          (maxx + e, miny - e, zt), (minx - e, miny - e, zt)], 'fascia', lift)
+        zt = zh + eh * s
+        y_lo, y_hi = maxy + e, miny - eh
+        x_lo, x_hi = minx - es_lo, maxx + es_hi
+        _add_face(faces, [(x_lo, y_lo, ze), (x_hi, y_lo, ze),
+                          (x_hi, y_hi, zt), (x_lo, y_hi, zt)], 'roof', lift)
+        _add_face(faces, [(x_lo, y_lo, ze - fh), (x_hi, y_lo, ze - fh),
+                          (x_hi, y_lo, ze), (x_lo, y_lo, ze)], 'fascia', lift)
+        if eh > 0.5:
+            _add_face(faces, [(x_lo, y_hi, zt - fh), (x_hi, y_hi, zt - fh),
+                              (x_hi, y_hi, zt), (x_lo, y_hi, zt)], 'fascia', lift)
+        _add_face(faces, [(x_lo, y_lo, ze - fh), (x_lo, y_hi, zt - fh),
+                          (x_lo, y_hi, zt), (x_lo, y_lo, ze)], 'fascia', lift, part='rake_fascia')
+        _add_face(faces, [(x_hi, y_lo, ze - fh), (x_hi, y_lo, ze),
+                          (x_hi, y_hi, zt), (x_hi, y_hi, zt - fh)], 'fascia', lift, part='rake_fascia')
         if e > 0.5:
-            _add_face(faces, [(minx - e, maxy, ze - fh), (maxx + e, maxy, ze - fh),
-                              (maxx + e, maxy + e, ze - fh), (minx - e, maxy + e, ze - fh)],
+            _add_face(faces, [(x_lo, maxy, ze - fh), (x_hi, maxy, ze - fh),
+                              (x_hi, y_lo, ze - fh), (x_lo, y_lo, ze - fh)],
                       'soffit', lift, part='eave_soffit')
         _add_face(faces, [(minx, miny, h), (maxx, miny, h), (maxx, miny, zh), (minx, miny, zh)],
                   'gable', lift)
@@ -471,19 +486,26 @@ def build_shed_4way_faces(minx: float, miny: float, maxx: float, maxy: float,
         _add_face(faces, [(maxx, maxy, h), (maxx, miny, zh), (maxx, miny, h)], 'gable', lift)
 
     elif d == 1:
-        # Low at minx (West), high at maxx (East)
+        # Low at minx (West), high at maxx (East); side_lo = North (miny), side_hi = South (maxy)
         rise = (maxx - minx) * s
         ze, zh = h - e * s, h + rise
-        zt = zh + e * s
-        _add_face(faces, [(minx - e, miny - e, ze), (maxx + e, miny - e, zt),
-                          (maxx + e, maxy + e, zt), (minx - e, maxy + e, ze)], 'roof', lift)
-        _add_face(faces, [(minx - e, miny - e, ze - fh), (minx - e, maxy + e, ze - fh),
-                          (minx - e, maxy + e, ze), (minx - e, miny - e, ze)], 'fascia', lift)
-        _add_face(faces, [(maxx + e, miny - e, zt - fh), (maxx + e, maxy + e, zt - fh),
-                          (maxx + e, maxy + e, zt), (maxx + e, miny - e, zt)], 'fascia', lift)
+        zt = zh + eh * s
+        x_lo, x_hi = minx - e, maxx + eh
+        y_lo, y_hi = miny - es_lo, maxy + es_hi
+        _add_face(faces, [(x_lo, y_lo, ze), (x_hi, y_lo, zt),
+                          (x_hi, y_hi, zt), (x_lo, y_hi, ze)], 'roof', lift)
+        _add_face(faces, [(x_lo, y_lo, ze - fh), (x_lo, y_hi, ze - fh),
+                          (x_lo, y_hi, ze), (x_lo, y_lo, ze)], 'fascia', lift)
+        if eh > 0.5:
+            _add_face(faces, [(x_hi, y_lo, zt - fh), (x_hi, y_hi, zt - fh),
+                              (x_hi, y_hi, zt), (x_hi, y_lo, zt)], 'fascia', lift)
+        _add_face(faces, [(x_lo, y_lo, ze - fh), (x_lo, y_lo, ze),
+                          (x_hi, y_lo, zt), (x_hi, y_lo, zt - fh)], 'fascia', lift, part='rake_fascia')
+        _add_face(faces, [(x_lo, y_hi, ze - fh), (x_hi, y_hi, zt - fh),
+                          (x_hi, y_hi, zt), (x_lo, y_hi, ze)], 'fascia', lift, part='rake_fascia')
         if e > 0.5:
-            _add_face(faces, [(minx - e, miny - e, ze - fh), (minx, miny - e, ze - fh),
-                              (minx, maxy + e, ze - fh), (minx - e, maxy + e, ze - fh)],
+            _add_face(faces, [(x_lo, y_lo, ze - fh), (minx, y_lo, ze - fh),
+                              (minx, y_hi, ze - fh), (x_lo, y_hi, ze - fh)],
                       'soffit', lift, part='eave_soffit')
         _add_face(faces, [(maxx, miny, h), (maxx, maxy, h), (maxx, maxy, zh), (maxx, miny, zh)],
                   'gable', lift)
@@ -491,19 +513,26 @@ def build_shed_4way_faces(minx: float, miny: float, maxx: float, maxy: float,
         _add_face(faces, [(minx, maxy, h), (maxx, maxy, zh), (maxx, maxy, h)], 'gable', lift)
 
     elif d == 2:
-        # Low at miny (North), high at maxy (South)
+        # Low at miny (North), high at maxy (South); side_lo = West (minx), side_hi = East (maxx)
         rise = (maxy - miny) * s
         ze, zh = h - e * s, h + rise
-        zt = zh + e * s
-        _add_face(faces, [(minx - e, miny - e, ze), (maxx + e, miny - e, ze),
-                          (maxx + e, maxy + e, zt), (minx - e, maxy + e, zt)], 'roof', lift)
-        _add_face(faces, [(minx - e, miny - e, ze - fh), (maxx + e, miny - e, ze - fh),
-                          (maxx + e, miny - e, ze), (minx - e, miny - e, ze)], 'fascia', lift)
-        _add_face(faces, [(minx - e, maxy + e, zt - fh), (maxx + e, maxy + e, zt - fh),
-                          (maxx + e, maxy + e, zt), (minx - e, maxy + e, zt)], 'fascia', lift)
+        zt = zh + eh * s
+        y_lo, y_hi = miny - e, maxy + eh
+        x_lo, x_hi = minx - es_lo, maxx + es_hi
+        _add_face(faces, [(x_lo, y_lo, ze), (x_hi, y_lo, ze),
+                          (x_hi, y_hi, zt), (x_lo, y_hi, zt)], 'roof', lift)
+        _add_face(faces, [(x_lo, y_lo, ze - fh), (x_hi, y_lo, ze - fh),
+                          (x_hi, y_lo, ze), (x_lo, y_lo, ze)], 'fascia', lift)
+        if eh > 0.5:
+            _add_face(faces, [(x_lo, y_hi, zt - fh), (x_hi, y_hi, zt - fh),
+                              (x_hi, y_hi, zt), (x_lo, y_hi, zt)], 'fascia', lift)
+        _add_face(faces, [(x_lo, y_lo, ze - fh), (x_lo, y_lo, ze),
+                          (x_lo, y_hi, zt), (x_lo, y_hi, zt - fh)], 'fascia', lift, part='rake_fascia')
+        _add_face(faces, [(x_hi, y_lo, ze - fh), (x_hi, y_hi, zt - fh),
+                          (x_hi, y_hi, zt), (x_hi, y_lo, ze)], 'fascia', lift, part='rake_fascia')
         if e > 0.5:
-            _add_face(faces, [(minx - e, miny - e, ze - fh), (maxx + e, miny - e, ze - fh),
-                              (maxx + e, miny, ze - fh), (minx - e, miny, ze - fh)],
+            _add_face(faces, [(x_lo, y_lo, ze - fh), (x_hi, y_lo, ze - fh),
+                              (x_hi, miny, ze - fh), (x_lo, miny, ze - fh)],
                       'soffit', lift, part='eave_soffit')
         _add_face(faces, [(minx, maxy, h), (minx, maxy, zh), (maxx, maxy, zh), (maxx, maxy, h)],
                   'gable', lift)
@@ -511,19 +540,26 @@ def build_shed_4way_faces(minx: float, miny: float, maxx: float, maxy: float,
         _add_face(faces, [(maxx, miny, h), (maxx, maxy, h), (maxx, maxy, zh)], 'gable', lift)
 
     else:
-        # Low at maxx (East), high at minx (West)
+        # Low at maxx (East), high at minx (West); side_lo = North (miny), side_hi = South (maxy)
         rise = (maxx - minx) * s
         ze, zh = h - e * s, h + rise
-        zt = zh + e * s
-        _add_face(faces, [(maxx + e, miny - e, ze), (minx - e, miny - e, zt),
-                          (minx - e, maxy + e, zt), (maxx + e, maxy + e, ze)], 'roof', lift)
-        _add_face(faces, [(maxx + e, miny - e, ze - fh), (maxx + e, maxy + e, ze - fh),
-                          (maxx + e, maxy + e, ze), (maxx + e, miny - e, ze)], 'fascia', lift)
-        _add_face(faces, [(minx - e, miny - e, zt - fh), (minx - e, maxy + e, zt - fh),
-                          (minx - e, maxy + e, zt), (minx - e, miny - e, zt)], 'fascia', lift)
+        zt = zh + eh * s
+        x_lo, x_hi = maxx + e, minx - eh
+        y_lo, y_hi = miny - es_lo, maxy + es_hi
+        _add_face(faces, [(x_lo, y_lo, ze), (x_hi, y_lo, zt),
+                          (x_hi, y_hi, zt), (x_lo, y_hi, ze)], 'roof', lift)
+        _add_face(faces, [(x_lo, y_lo, ze - fh), (x_lo, y_hi, ze - fh),
+                          (x_lo, y_hi, ze), (x_lo, y_lo, ze)], 'fascia', lift)
+        if eh > 0.5:
+            _add_face(faces, [(x_hi, y_lo, zt - fh), (x_hi, y_hi, zt - fh),
+                              (x_hi, y_hi, zt), (x_hi, y_lo, zt)], 'fascia', lift)
+        _add_face(faces, [(x_lo, y_lo, ze - fh), (x_hi, y_lo, zt - fh),
+                          (x_hi, y_lo, zt), (x_lo, y_lo, ze)], 'fascia', lift, part='rake_fascia')
+        _add_face(faces, [(x_lo, y_hi, ze - fh), (x_lo, y_hi, ze),
+                          (x_hi, y_hi, zt), (x_hi, y_hi, zt - fh)], 'fascia', lift, part='rake_fascia')
         if e > 0.5:
-            _add_face(faces, [(maxx, miny - e, ze - fh), (maxx + e, miny - e, ze - fh),
-                              (maxx + e, maxy + e, ze - fh), (maxx, maxy + e, ze - fh)],
+            _add_face(faces, [(maxx, y_lo, ze - fh), (x_lo, y_lo, ze - fh),
+                              (x_lo, y_hi, ze - fh), (maxx, y_hi, ze - fh)],
                       'soffit', lift, part='eave_soffit')
         _add_face(faces, [(minx, miny, h), (minx, miny, zh), (minx, maxy, zh), (minx, maxy, h)],
                   'gable', lift)
@@ -531,7 +567,6 @@ def build_shed_4way_faces(minx: float, miny: float, maxx: float, maxy: float,
         _add_face(faces, [(maxx, maxy, h), (minx, maxy, h), (minx, maxy, zh)], 'gable', lift)
 
     return faces
-
 
 def build_valley_triangle_faces(minx: float, miny: float, maxx: float, maxy: float,
                                 plate_z: float, pitch: float, eave: float, lift: int,
@@ -781,11 +816,18 @@ def close_roof_section_joints(faces: list[dict], pieces: list[dict],
                             (shared_x, y_lo, z_lo), (shared_x, y_hi, z_lo),
                             (shared_x, y_hi, z_hi), (shared_x, y_lo, z_hi),
                         ], 'gable', lift, part='step_wall')
-                    # Valley flashing strip along shared seam at lower plate/eave transition
-                    _add_face(out, [
-                        (shared_x - 2.0, y_lo, z_lo + 1.0), (shared_x + 2.0, y_lo, z_lo + 1.0),
-                        (shared_x + 2.0, y_hi, z_lo + 1.0), (shared_x - 2.0, y_hi, z_lo + 1.0),
-                    ], 'ridge', lift, part='valley_tie')
+                    _skip_vt = (
+                        abs(a['plate'] - b['plate']) <= 2.0 and (
+                            (a['style'] == 'gable' and b['style'] == 'gable' and a['ridge'] != b['ridge'])
+                            or (a['style'] == 'shed' and a['slope_dir'] in (1, 3))
+                            or (b['style'] == 'shed' and b['slope_dir'] in (1, 3))
+                        )
+                    )
+                    if not _skip_vt:
+                        _add_face(out, [
+                            (shared_x - 2.0, y_lo, z_lo + 1.0), (shared_x + 2.0, y_lo, z_lo + 1.0),
+                            (shared_x + 2.0, y_hi, z_lo + 1.0), (shared_x - 2.0, y_hi, z_lo + 1.0),
+                        ], 'ridge', lift, part='valley_tie')
 
             # Check horizontal shared edge (a.y1 == b.y0 or b.y1 == a.y0) with X overlap
             x_lo = max(a['x0'], b['x0'])
@@ -805,10 +847,18 @@ def close_roof_section_joints(faces: list[dict], pieces: list[dict],
                             (x_lo, shared_y, z_lo), (x_hi, shared_y, z_lo),
                             (x_hi, shared_y, z_hi), (x_lo, shared_y, z_hi),
                         ], 'gable', lift, part='step_wall')
-                    _add_face(out, [
-                        (x_lo, shared_y - 2.0, z_lo + 1.0), (x_hi, shared_y - 2.0, z_lo + 1.0),
-                        (x_hi, shared_y + 2.0, z_lo + 1.0), (x_lo, shared_y + 2.0, z_lo + 1.0),
-                    ], 'ridge', lift, part='valley_tie')
+                    _skip_vt = (
+                        abs(a['plate'] - b['plate']) <= 2.0 and (
+                            (a['style'] == 'gable' and b['style'] == 'gable' and a['ridge'] != b['ridge'])
+                            or (a['style'] == 'shed' and a['slope_dir'] in (0, 2))
+                            or (b['style'] == 'shed' and b['slope_dir'] in (0, 2))
+                        )
+                    )
+                    if not _skip_vt:
+                        _add_face(out, [
+                            (x_lo, shared_y - 2.0, z_lo + 1.0), (x_hi, shared_y - 2.0, z_lo + 1.0),
+                            (x_hi, shared_y + 2.0, z_lo + 1.0), (x_lo, shared_y + 2.0, z_lo + 1.0),
+                        ], 'ridge', lift, part='valley_tie')
 
     return out
 

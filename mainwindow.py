@@ -2355,6 +2355,7 @@ class MainWindow(QMainWindow):
         # CP-UI-029: File > Open Recent (filled when the menu opens).
         self._recent_menu = fm.addMenu('Open &Recent')
         self._recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        self._recent_menu.triggered.connect(self._on_recent_menu_triggered)
         fm.addSeparator()
         a = QAction('Export &PNG…', self)
         a.triggered.connect(self._canvas.export_png); fm.addAction(a)
@@ -15472,9 +15473,10 @@ class MainWindow(QMainWindow):
         for p in paths:
             b = QPushButton(_qt_amp(Path(p).name))
             b.setObjectName('sheet_btn')
+            b.setProperty('recent_path', p)
             b.setToolTip(p)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda _c=False, path=p: self._open_recent(path))
+            b.clicked.connect(self._on_sheet_recent_clicked)
             lay.addWidget(b)
             self._sheet_recent_btns.append(b)
         self._sheet_recent_title.setVisible(bool(paths))
@@ -15812,6 +15814,11 @@ class MainWindow(QMainWindow):
     # ── Selection helpers ─────────────────────────────────────────────────────
 
     def _select_all(self):
+        from PySide6.QtWidgets import QApplication, QAbstractSpinBox, QTextEdit, QPlainTextEdit
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)):
+            fw.selectAll()
+            return
         for item in self._canvas.scene().items():
             if item.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsSelectable:
                 item.setSelected(True)
@@ -16345,14 +16352,31 @@ class MainWindow(QMainWindow):
             self._sync_title()
             self._refresh_sheet_start()
 
+    def _on_sheet_recent_clicked(self, _checked: bool = False):
+        btn = self.sender()
+        path = ''
+        if btn is not None:
+            path = btn.property('recent_path') or btn.toolTip() or ''
+        self._open_recent(str(path))
+
+    def _on_recent_menu_triggered(self, action):
+        if action is None:
+            return
+        path = action.data()
+        if path:
+            self._open_recent(str(path))
+
     def _open_recent(self, path: str):
         """Open a recent project after the same unsaved-changes prompt as Open."""
-        if not path:
+        p = str(path or '').strip().strip('"')
+        if not p:
             return
+        p = os.path.normpath(p)
         if not self._confirm_save_discard_cancel('opening a project'):
             return
-        if self._canvas.open_project(str(path)):
+        if self._canvas.open_project(p):
             self._clear_estimate_results()
+            self._sheet_blank = False
             self._sync_title()
             self._refresh_sheet_start()
 
@@ -16706,8 +16730,17 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import QSettings
         raw = QSettings().value(self._RECENT_KEY, []) or []
         if isinstance(raw, str):
-            raw = [raw]
-        return [str(x) for x in raw if str(x)]
+            s = raw.strip().strip('"')
+            if s and not os.path.isfile(s) and ', ' in s:
+                raw = [part.strip().strip('"') for part in s.split(', ')]
+            else:
+                raw = [s] if s else []
+        out = []
+        for x in raw:
+            p = str(x or '').strip().strip('"')
+            if p:
+                out.append(os.path.normpath(p))
+        return out
 
     def _remember_recent(self, path: str):
         from PySide6.QtCore import QSettings
@@ -16729,11 +16762,13 @@ class MainWindow(QMainWindow):
             a = menu.addAction('(no recent projects)')
             a.setEnabled(False)
             return
+        self._recent_menu_actions = []
         for i, p in enumerate(paths, 1):
             a = menu.addAction(f'&{i}  {_qt_amp(Path(p).name)}')
+            a.setData(p)
             a.setToolTip(p)
             a.setStatusTip(p)
-            a.triggered.connect(lambda _c=False, path=p: self._open_recent(path))
+            self._recent_menu_actions.append(a)
         menu.addSeparator()
         menu.addAction('&Clear list', self._clear_recent)
 

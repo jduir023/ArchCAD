@@ -789,7 +789,9 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         r = self.rect()
         w = r.width()  / 12
         h = r.height() / 12
-        lines = [f"Roof", f"  {_ft(w)} × {_ft(h)}", f"  Pitch {int(self.pitch)}/12"]
+        _p = float(self.pitch)
+        _p_txt = f"{int(round(_p))}" if abs(_p - round(_p)) < 1e-6 else f"{_p:g}"
+        lines = [f"Roof", f"  {_ft(w)} × {_ft(h)}", f"  Pitch {_p_txt}/12"]
         if getattr(self, 'dormer', False):
             lines[0] = self.plan_tag().rsplit(' ', 1)[0].capitalize()
         elif self.effective_style() == 'flat':
@@ -804,6 +806,8 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             lines.append(f"  Peak {_ft(peak / 12)}")
         if self.ridge == 'x':
             lines.append("  Ridge along the front")
+        else:
+            lines.append("  Ridge front-to-back")
         if self.ridge_at not in (None, ''):
             span = r.height() if self.ridge == 'x' else r.width()
             if float(self.ridge_at) > 1.0:

@@ -5171,8 +5171,76 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1, rec=N
                 return True
         return False
 
+    # Batch 47: when a perpendicular cross-gable wing has a higher ridge peak
+    # than the host gable whose eave it butts (e.g. an 8/12 L-wing meeting a
+    # 6.5/12 main wing), extend the taller wing across the host and split the
+    # lower host around the wing's span so the lower host ties into the taller
+    # wing with true 3D valleys and zero butt-cut or protruding host eave.
+    _changed = True
+    while _changed:
+        _changed = False
+        for _ia, _sa in enumerate(specs):
+            _pa = _gable_profile(_sa)[0]
+            for _ib, _sb in enumerate(specs):
+                if _ib == _ia or _sb['axis'] == _sa['axis']:
+                    continue
+                if abs(_sb['plate'] - _sa['plate']) > 1.5:
+                    continue
+                if _sa['s0'] < _sb['a0'] - 1.5 or _sa['s1'] > _sb['a1'] + 1.5:
+                    continue
+                if abs(_sa['a0'] - _sb['s1']) <= 1.5:
+                    _butt = 'a0'
+                elif abs(_sa['a1'] - _sb['s0']) <= 1.5:
+                    _butt = 'a1'
+                else:
+                    continue
+                _pb = _gable_profile(_sb)[0]
+                if _pa <= _pb + 0.5:
+                    continue
+                if rec is not None:
+                    for _orig in (_sa, _sb):
+                        if not _orig.get('_no_rec'):
+                            _span_gable(_orig['x0'], _orig['y0'], _orig['x1'], _orig['y1'],
+                                        _orig['plate'], _orig['pitch'], _orig['eave'], _orig['lift'],
+                                        _orig['axis'], _orig['ridge_at'], _orig['peak'],
+                                        True, True, True, True, _orig['kit0'], _orig['kit1'], rec)
+                _ea = dict(_sa, _no_rec=True)
+                if _ea['axis'] == 'y':
+                    if _butt == 'a0':
+                        _ea['y0'] = _sb['s0']; _ea['a0'] = _sb['s0']
+                    else:
+                        _ea['y1'] = _sb['s1']; _ea['a1'] = _sb['s1']
+                else:
+                    if _butt == 'a0':
+                        _ea['x0'] = _sb['s0']; _ea['a0'] = _sb['s0']
+                    else:
+                        _ea['x1'] = _sb['s1']; _ea['a1'] = _sb['s1']
+                _segs = []
+                if _sa['s0'] - _sb['a0'] >= 6.0:
+                    _s_lo = dict(_sb, _no_rec=True)
+                    if _s_lo['axis'] == 'x':
+                        _s_lo['x1'] = _sa['s0']; _s_lo['a1'] = _sa['s0']
+                    else:
+                        _s_lo['y1'] = _sa['s0']; _s_lo['a1'] = _sa['s0']
+                    _segs.append(_s_lo)
+                if _sb['a1'] - _sa['s1'] >= 6.0:
+                    _s_hi = dict(_sb, _no_rec=True)
+                    if _s_hi['axis'] == 'x':
+                        _s_hi['x0'] = _sa['s1']; _s_hi['a0'] = _sa['s1']
+                    else:
+                        _s_hi['y0'] = _sa['s1']; _s_hi['a0'] = _sa['s1']
+                    _segs.append(_s_hi)
+                specs[_ia] = _ea
+                specs.pop(_ib)
+                specs.extend(_segs)
+                _changed = True
+                break
+            if _changed:
+                break
+
     faces = []
     for spec in specs:
+        _srec = None if spec.get('_no_rec') else rec
         cap0 = not _shares(spec, spec['a0'])
         cap1 = not _shares(spec, spec['a1'])
         ties = _cross_gable_ties(spec, specs)
@@ -5184,7 +5252,7 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1, rec=N
             _span_gable(spec['x0'], spec['y0'], spec['x1'], spec['y1'],
                         spec['plate'], spec['pitch'], spec['eave'], spec['lift'],
                         spec['axis'], spec['ridge_at'], spec['peak'],
-                        cap0, cap1, cap0, cap1, spec['kit0'], spec['kit1'], rec)
+                        cap0, cap1, cap0, cap1, spec['kit0'], spec['kit1'], _srec)
             ex = (spec['x0'], spec['y0'], spec['x1'], spec['y1'])
             for tie in ties:
                 ex = _tied_rect(dict(spec, x0=ex[0], y0=ex[1], x1=ex[2], y1=ex[3]), tie)
@@ -5203,7 +5271,7 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1, rec=N
             spec['x0'], spec['y0'], spec['x1'], spec['y1'],
             spec['plate'], spec['pitch'], spec['eave'], spec['lift'],
             spec['axis'], spec['ridge_at'], spec['peak'],
-            cap0, cap1, cap0, cap1, spec['kit0'], spec['kit1'], rec))
+            cap0, cap1, cap0, cap1, spec['kit0'], spec['kit1'], _srec))
     return faces
 
 
@@ -5281,7 +5349,67 @@ def _mixed_style_roof_faces(items, wall_h, roof_pitch, eave_default, building_st
             out.extend(_drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_default, st,
                                                n_stories, pieces=[d]) or [])
     if gables:
-        out.extend(_elev_roof_faces(gables, wall_h, roof_pitch, eave_default, n_stories) or [])
+        _gfaces = _elev_roof_faces(gables, wall_h, roof_pitch, eave_default, n_stories) or []
+        # Batch 47: trim host gable eave overhang where a shed's high edge butts it.
+        _shed_cuts = []
+        for _d in (items or ()):
+            if _d.get('type') == 'roof' and _roof_piece_style(_d, building_style) == 'shed' and 'slope_dir' in _d:
+                try:
+                    _sx0, _sy0 = float(_d.get('x', 0)), float(_d.get('y', 0))
+                    _sx1, _sy1 = _sx0 + float(_d.get('w', 0)), _sy0 + float(_d.get('h', 0))
+                    _ssd = int(_d.get('slope_dir', 0) or 0) % 4
+                    _shed_cuts.append((_ssd, _sx0, _sy0, _sx1, _sy1, _item_story(_d)))
+                except (TypeError, ValueError):
+                    pass
+        if _shed_cuts:
+            def _clip_halfspace(face_list, ci, bound, keep_ge, span_ci, sp0, sp1):
+                res = []
+                for _f in face_list:
+                    if _f.get('m') not in ('roof', 'fascia', 'soffit'):
+                        res.append(_f)
+                        continue
+                    _vs = _f.get('v') or ()
+                    if len(_vs) < 3:
+                        res.append(_f)
+                        continue
+                    _sps = [p[span_ci] for p in _vs]
+                    if max(_sps) <= sp0 + 0.5 or min(_sps) >= sp1 - 0.5:
+                        res.append(_f)
+                        continue
+                    # Only clip faces whose vertices are within the shed's span (or eave faces protruding into shed)
+                    if not (min(_sps) >= sp0 - 10.0 and max(_sps) <= sp1 + 10.0):
+                        res.append(_f)
+                        continue
+                    _hs = [(p[ci] - bound) if keep_ge else (bound - p[ci]) for p in _vs]
+                    if min(_hs) >= -1e-6:
+                        res.append(_f)
+                        continue
+                    if max(_hs) <= 1e-6:
+                        continue
+                    _nv = []
+                    for _k in range(len(_vs)):
+                        _p, _q = _vs[_k], _vs[(_k + 1) % len(_vs)]
+                        _hp, _hq = _hs[_k], _hs[(_k + 1) % len(_vs)]
+                        if _hp >= 0:
+                            _nv.append(_p)
+                        if (_hp >= 0) != (_hq >= 0):
+                            _t = _hp / (_hp - _hq)
+                            _nv.append(tuple(_p[_m] + (_q[_m] - _p[_m]) * _t for _m in range(3)))
+                    if len(_nv) >= 3:
+                        _nf = dict(_f)
+                        _nf['v'] = _nv
+                        res.append(_nf)
+                return res
+            for _ssd, _sx0, _sy0, _sx1, _sy1, _sst in _shed_cuts:
+                if _ssd == 2:
+                    _gfaces = _clip_halfspace(_gfaces, 1, _sy1, True, 0, _sx0, _sx1)
+                elif _ssd == 0:
+                    _gfaces = _clip_halfspace(_gfaces, 1, _sy0, False, 0, _sx0, _sx1)
+                elif _ssd == 1:
+                    _gfaces = _clip_halfspace(_gfaces, 0, _sx1, True, 1, _sy0, _sy1)
+                elif _ssd == 3:
+                    _gfaces = _clip_halfspace(_gfaces, 0, _sx0, False, 1, _sy0, _sy1)
+        out.extend(_gfaces)
     roof_pcs = [d for d in (items or ()) if d.get('type') == 'roof']
     if len(roof_pcs) >= 2 and out:
         from roof_sections import close_roof_section_joints
@@ -5597,9 +5725,46 @@ def _drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_default, style, n_st
             continue
         if st == 'shed' and 'slope_dir' in d:
             from roof_sections import build_shed_4way_faces
+            _sd = int(d.get('slope_dir', 0) or 0) % 4
+            _ehi, _eslo, _eshi = None, None, None
+            _x0, _y0, _x1, _y1 = x, y, x + w, y + h
+            for _o in (items or ()):
+                if _o is d or _o.get('type') != 'roof':
+                    continue
+                if _item_story(_o) != story:
+                    continue
+                try:
+                    _ox0, _oy0 = float(_o.get('x', 0)), float(_o.get('y', 0))
+                    _ox1, _oy1 = _ox0 + float(_o.get('w', 0)), _oy0 + float(_o.get('h', 0))
+                except (TypeError, ValueError):
+                    continue
+                if _sd == 2 and abs(_y1 - _oy0) <= 2.5 and min(_x1, _ox1) - max(_x0, _ox0) >= 6.0:
+                    _ehi = 0.0
+                    if abs(_x0 - _ox0) <= 2.5:
+                        _eslo = min(float(eave), 7.2)
+                    if abs(_x1 - _ox1) <= 2.5:
+                        _eshi = min(float(eave), 7.2)
+                elif _sd == 0 and abs(_y0 - _oy1) <= 2.5 and min(_x1, _ox1) - max(_x0, _ox0) >= 6.0:
+                    _ehi = 0.0
+                    if abs(_x0 - _ox0) <= 2.5:
+                        _eslo = min(float(eave), 7.2)
+                    if abs(_x1 - _ox1) <= 2.5:
+                        _eshi = min(float(eave), 7.2)
+                elif _sd == 1 and abs(_x1 - _ox0) <= 2.5 and min(_y1, _oy1) - max(_y0, _oy0) >= 6.0:
+                    _ehi = 0.0
+                    if abs(_y0 - _oy0) <= 2.5:
+                        _eslo = min(float(eave), 7.2)
+                    if abs(_y1 - _oy1) <= 2.5:
+                        _eshi = min(float(eave), 7.2)
+                elif _sd == 3 and abs(_x0 - _ox1) <= 2.5 and min(_y1, _oy1) - max(_y0, _oy0) >= 6.0:
+                    _ehi = 0.0
+                    if abs(_y0 - _oy0) <= 2.5:
+                        _eslo = min(float(eave), 7.2)
+                    if abs(_y1 - _oy1) <= 2.5:
+                        _eshi = min(float(eave), 7.2)
             out.extend(build_shed_4way_faces(
-                x, y, x + w, y + h, plate, pitch, eave, story + 1,
-                slope_dir=int(d.get('slope_dir', 0) or 0)))
+                _x0, _y0, _x1, _y1, plate, pitch, eave, story + 1,
+                slope_dir=_sd, eave_hi=_ehi, eave_side_lo=_eslo, eave_side_hi=_eshi))
             continue
         ridge = (d.get('ridge')
                  if (d.get('_wing') or st == 'gambrel') and d.get('ridge') in ('x', 'y')
@@ -9460,7 +9625,9 @@ def _add_deck_cover(faces, fr, cfg, wall_h, grade, deck_h_in=None, stair_gap=Non
             box(beam_s - ps / 2, beam_s + ps / 2, a - ps / 2, a + ps / 2, grade + 2.0, zb - bd,
                 'cover_frame', 'coverpost')
             _tally('cover_post')
-        box(beam_s - 1.5, beam_s + 1.5, -6.0, L + 6.0, zb - bd, zb, 'cover_frame')
+        _b_lo = 0.0 if fr.get('no_overhang_lo') else -6.0
+        _b_hi = L if fr.get('no_overhang_hi') else L + 6.0
+        box(beam_s - 1.5, beam_s + 1.5, _b_lo, _b_hi, zb - bd, zb, 'cover_frame')
     if cp['style'] == 'awning':
         rd = cp['rdepth']
         box(0.0, 1.5, 0.0, L, zl - 7.25, zl, 'cover_frame')                    # ledger
@@ -9490,8 +9657,13 @@ def _add_deck_cover(faces, fr, cfg, wall_h, grade, deck_h_in=None, stair_gap=Non
                     'polycarbonate': ('glass', None)}[cp['roofing']]
         st = len(faces)
         roof_end = D if enclosed else end_s + 1.0
-        _sloped_board(faces, P(0.0, L / 2.0, ztop(0.0) + lift + 0.5),
-                      P(roof_end, L / 2.0, ztop(roof_end) + lift + 0.5), L + 2.0, 0.5,
+        _rt_lo = float(fr.get('roof_trim_lo') or 0.0)
+        _rt_hi = float(fr.get('roof_trim_hi') or 0.0)
+        _r_lo = _rt_lo if (_rt_lo > 0 or fr.get('no_overhang_lo')) else -1.0
+        _r_hi = (L - _rt_hi) if (_rt_hi > 0 or fr.get('no_overhang_hi')) else L + 1.0
+        _r_mid = (_r_lo + _r_hi) * 0.5
+        _sloped_board(faces, P(0.0, _r_mid, ztop(0.0) + lift + 0.5),
+                      P(roof_end, _r_mid, ztop(roof_end) + lift + 0.5), max(1.0, _r_hi - _r_lo), 0.5,
                       -1e4, mat)
         if det:
             _tag_faces(faces, st, det)
@@ -14607,7 +14779,7 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                     _lay = _slab_threshold_deck(_lay, _dr, kind, _house)
                     _lay = _upper_story_deck(_lay, _dr, kind, wall_h)
                     if (_lay and _dd.stored_kind(_dr) == 'Porch'
-                            and isinstance(_dr.get('deck_cover'), dict)):
+                            and (_room_cover(_dr, _dcov) is not None or _has_roof)):
                         _lay = dict(_lay)
                         _lay['covered_porch'] = True
                         _lay['front_dir'] = front_direction(items)
@@ -14626,7 +14798,8 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                             _l2 = _slab_threshold_deck(_l2, _d2, kind, _h2)
                             _l2 = _upper_story_deck(_l2, _d2, kind, wall_h)
                             if (_l2 and _dd.stored_kind(_d2) == 'Porch'
-                                    and isinstance(_d2.get('deck_cover'), dict)):
+                                    and (_room_cover(_d2, _dcov) is not None
+                                         or any(d.get('type') == 'roof' for d in _g2['items']))):
                                 _l2 = dict(_l2)
                                 _l2['covered_porch'] = True
                                 _l2['front_dir'] = front_direction(items)
@@ -14648,6 +14821,51 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                         if _frk:
                             if _deck_outer_enclosed(_frk, _house):
                                 _frk['enclosed_outer'] = True
+                            else:
+                                # Batch 47: when a same-story enclosed wing projects alongside
+                                # a porch end, keep cover posts/beam span intact, stop beam
+                                # overhang at the wing wall, and trim the awning roof board
+                                # clear of a 1-story wing's overhanging eave.
+                                _sx_c = _frk['side_x']
+                                _h_c, _o_c = _frk['house'], _frk['outward']
+                                _a0_c = min(_frk['along0'], _frk['along1'])
+                                _a1_c = max(_frk['along0'], _frk['along1'])
+                                _up_rects = [_plan_rect(_ur) for _ur in _house
+                                             if _ur.get('type') == 'room' and not _is_open_air_room(_ur)
+                                             and _item_story(_ur) >= 2]
+                                _up_rects = [r for r in _up_rects if r is not None]
+                                _ev_trim = max(0.0, float(eave_in))
+                                for _hr in _house:
+                                    if _hr.get('type') != 'room' or _is_open_air_room(_hr) or _item_story(_hr) != 1:
+                                        continue
+                                    _hbb = _plan_rect(_hr)
+                                    if not _hbb:
+                                        continue
+                                    _ws0, _ws1 = (_hbb[0], _hbb[2]) if _sx_c else (_hbb[1], _hbb[3])
+                                    _wa0, _wa1 = (_hbb[1], _hbb[3]) if _sx_c else (_hbb[0], _hbb[2])
+                                    _proj = (_ws1 - _h_c) if _o_c > 0 else (_h_c - _ws0)
+                                    if _proj < 12.0:
+                                        continue
+                                    # Check if this wing has a 2nd story or taller custom wall
+                                    _tall = (
+                                        float(_hr.get('wall_height_in') or wall_h) > float(wall_h) + 6.0
+                                        or str(_hr.get('kind') or '').strip().lower() == 'garage'
+                                        or str(_hr.get('label') or '').strip().lower() == 'garage'
+                                    )
+                                    if not _tall:
+                                        for _ur in _up_rects:
+                                            if (min(_hbb[2], _ur[2]) - max(_hbb[0], _ur[0]) > 6.0
+                                                    and min(_hbb[3], _ur[3]) - max(_hbb[1], _ur[1]) > 6.0):
+                                                _tall = True
+                                                break
+                                    if abs(_wa1 - _a0_c) <= 2.5:
+                                        _frk['no_overhang_lo'] = True
+                                        if not _tall and (_a1_c - _a0_c - _ev_trim) >= 36.0:
+                                            _frk['roof_trim_lo'] = _ev_trim
+                                    if abs(_wa0 - _a1_c) <= 2.5:
+                                        _frk['no_overhang_hi'] = True
+                                        if not _tall and (_a1_c - _a0_c - _ev_trim) >= 36.0:
+                                            _frk['roof_trim_hi'] = _ev_trim
                             _wrap_cover_slot(_wrap_covers, _dr, len(faces))
                             _sg = None
                             _st = _lay.get('stairs') or {}
