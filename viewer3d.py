@@ -1758,6 +1758,137 @@ def _clad_partition_ends_on_outside(faces):
             break
 
 
+
+def _swap_reversed_wall_skins(faces, items, wall_h):
+    """Walk #45 (Italianate Villa) bug 2: put the siding on the outer skin of a
+    re-entrant wall.
+
+    The SE wing's west wall faces the front porch. On Story 1 it was implied as an
+    interior wall (the porch counted as a room on its west side) and
+    _clad_exposed_interior_faces then clad the wing-side skin, whose stored normal
+    points west through the wall; on Story 2 the wall is exterior but
+    _wall_ext_sign turns the siding toward the bounding-box centre, which lies on
+    the porch side of this wall. Either way the siding sat on the wing's inside
+    skin (x 49.8) and the porch-side skin (x 46.2) stayed drywall: a pale strip
+    beside the wing's corner board.
+
+    For each pair of opposite skins of one straight wall, the outer skin is the
+    one whose outside is not in an enclosed room while the other skin's outside
+    is. When the outer skin is interior finish and the inner skin is siding, the
+    two skins trade materials only (side / out tags stay, so gutters and
+    downspouts keep their placement). Only re-entrant walls count: the outer skin
+    must look back toward the centre of the enclosed rooms' bounding box, and it
+    must face a Porch (walls facing decks, patios or courtyards are left alone).
+    The same porch-facing reversal exists on Mediterranean Courtyard and Shouse
+    Metal Barndominium, which get the same correction."""
+    import takeoff_rules as _tr
+    rooms = {}
+    for d in items or ():
+        if d.get('type') != 'room' or _tr.effective_kind(d) != 'Room':
+            continue
+        try:
+            x, y = float(d.get('x', 0)), float(d.get('y', 0))
+            w, h = float(d.get('w', 0)), float(d.get('h', 0))
+        except (TypeError, ValueError):
+            continue
+        rooms.setdefault(_item_story(d), []).append(
+            (min(x, x + w), min(y, y + h), max(x, x + w), max(y, y + h)))
+    if not rooms:
+        return
+    # The outer skin must face a porch / deck (open air), as the wing wall does.
+    # The 3D build splits porch / deck rooms out of items, so read the
+    # open-air rects the build recorded.
+    porches = []
+    for rd, rx, ry, rw, rh in list(_OPEN_AIR_RECTS):
+        if str((rd or {}).get('kind') or '') != 'Porch':
+            continue
+        porches.append((min(rx, rx + rw), min(ry, ry + rh), max(rx, rx + rw), max(ry, ry + rh)))
+    if not porches:
+        return
+    _all = [r for lst in rooms.values() for r in lst]
+    ccx = (min(r[0] for r in _all) + max(r[2] for r in _all)) / 2.0
+    ccy = (min(r[1] for r in _all) + max(r[3] for r in _all)) / 2.0
+
+    skins = []
+    for f in faces:
+        if (f.get('part') not in (None, 'wall') or f.get('m') not in ('wall_ext', 'wall_int')
+                or len(f.get('v') or ()) < 3):
+            continue
+        vs = f['v']
+        xs = [p[0] for p in vs]; ys = [p[1] for p in vs]; zs = [p[2] for p in vs]
+        if max(zs) - min(zs) < 1.0:
+            continue
+        if max(xs) - min(xs) < 0.05 and max(ys) - min(ys) > 8.0:
+            skins.append((0, xs[0], min(ys), max(ys), min(zs), max(zs), f))
+        elif max(ys) - min(ys) < 0.05 and max(xs) - min(xs) > 8.0:
+            skins.append((1, ys[0], min(xs), max(xs), min(zs), max(zs), f))
+
+    def in_room(story, px, py):
+        return any(a < px < c and b < py < e for a, b, c, e in rooms.get(story, ()))
+
+    def story_of(z0, z1):
+        zm = (z0 + z1) / 2.0
+        best, bd = None, None
+        for st in rooms:
+            zz = _story_z0(st, wall_h)
+            if zz - 0.5 <= zm <= zz + wall_h + 0.5:
+                dd = abs(zm - (zz + wall_h / 2.0))
+                if bd is None or dd < bd:
+                    best, bd = st, dd
+        return best
+
+    keys = ('m', 'finish')   # keep side / out tags: gutters and downspouts follow them
+    done = set()
+    for i, a in enumerate(skins):
+        for b in skins[i + 1:]:
+            if a[0] != b[0] or a[6].get('lift') != b[6].get('lift'):
+                continue
+            gap = abs(a[1] - b[1])
+            if not (2.0 <= gap <= 8.0):
+                continue
+            if min(a[3], b[3]) - max(a[2], b[2]) < 8.0:
+                continue
+            if min(a[5], b[5]) - max(a[4], b[4]) < 1.0:
+                continue
+            fa, fb = a[6], b[6]
+            if id(fa) in done or id(fb) in done:
+                continue
+            if {fa.get('m'), fb.get('m')} != {'wall_ext', 'wall_int'}:
+                continue
+            st = story_of(max(a[4], b[4]), min(a[5], b[5]))
+            if st is None:
+                continue
+            mid = (max(a[2], b[2]) + min(a[3], b[3])) / 2.0
+
+            def outside(s_, o_):
+                d = 6.0 if s_[1] > o_[1] else -6.0
+                c = s_[1] + d
+                return (c, mid) if s_[0] == 0 else (mid, c)
+
+            a_in = in_room(st, *outside(a, b))
+            b_in = in_room(st, *outside(b, a))
+            if a_in == b_in:
+                continue
+            outer, inner = (fb, fa) if a_in else (fa, fb)
+            oc, ic = (b, a) if a_in else (a, b)
+            od = 1.0 if oc[1] > ic[1] else -1.0
+            centre = ccx if oc[0] == 0 else ccy
+            if od * (centre - oc[1]) <= 0.0:
+                continue
+            if outer.get('m') != 'wall_int' or inner.get('m') != 'wall_ext':
+                continue
+            oq = outside(oc, ic)
+            if not any(pa - 1.0 <= oq[0] <= pc + 1.0 and pb - 1.0 <= oq[1] <= pe + 1.0
+                       for pa, pb, pc, pe in porches):
+                continue
+            saved_o = {k: outer[k] for k in keys if k in outer}
+            saved_i = {k: inner[k] for k in keys if k in inner}
+            for f_, src in ((outer, saved_i), (inner, saved_o)):
+                for k in keys:
+                    f_.pop(k, None)
+                f_.update(src)
+            done.add(id(fa)); done.add(id(fb))
+
 def _clad_exposed_interior_faces(faces, items, wall_h):
     """Siding on every wall face that looks out of the house.
 
@@ -10106,6 +10237,34 @@ def _deck_stair_side(lay, house_items=None):
                        'x0': (-1.0, 0.0), 'x1': (1.0, 0.0)}[default]
             if out_dir[0] * float(fd[0]) + out_dir[1] * float(fd[1]) > 0.5:
                 return default
+    # Walk #45 (Italianate Villa) bug 1: the front loggia porch is ledgered on its
+    # east edge, against the projecting SE wing, so the edge opposite the ledger is
+    # the west side and the Batch 42 rule above never fired; the stairs went off the
+    # west side into the yard. A covered porch that sits on the front side of the
+    # enclosed house takes any free edge that faces the plan front, whichever edge
+    # carries the ledger. (Appalachian Dogtrot's front porch lies along the side
+    # perpendicular to its entry-based front direction; its side stairs stay.)
+    if lay.get('covered_porch') and led:
+        fd = lay.get('front_dir')
+        if fd is not None:
+            enc = [_plan_rect(d) for d in (house_items or ())
+                   if d.get('type') == 'room' and not _is_open_air_room(d)
+                   and _item_story(d) == 1]
+            enc = [r for r in enc if r is not None]
+            in_front = False
+            if enc:
+                hx0 = min(r[0] for r in enc); hy0 = min(r[1] for r in enc)
+                hx1 = max(r[2] for r in enc); hy1 = max(r[3] for r in enc)
+                pcx, pcy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                in_front = ((pcx - (hx0 + hx1) / 2.0) * float(fd[0])
+                            + (pcy - (hy0 + hy1) / 2.0) * float(fd[1])) > 12.0
+            if in_front:
+                out_dirs = {'y0': (0.0, -1.0), 'y1': (0.0, 1.0),
+                            'x0': (-1.0, 0.0), 'x1': (1.0, 0.0)}
+                for k in ('y1', 'y0', 'x1', 'x0'):
+                    if k in free and (out_dirs[k][0] * float(fd[0])
+                                      + out_dirs[k][1] * float(fd[1])) > 0.5:
+                        return k
 
     def away(k):
         sx0, sy0, sx1, sy1 = segs[k]
@@ -13724,6 +13883,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         _loft_edges(faces, _lofts, items, wall_h)
     _clad_partition_ends_on_outside(faces)
     _clad_exposed_interior_faces(faces, items, wall_h)
+    _swap_reversed_wall_skins(faces, items, wall_h)   # Walk #45 (Italianate Villa) bug 2
     if house_fdn and not _has_basement(items):
         _add_house_foundation(faces, framed, bb, _grade_z(kind))
         if _attached_gar_ids:
