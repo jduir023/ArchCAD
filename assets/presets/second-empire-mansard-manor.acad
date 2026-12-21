@@ -1,0 +1,171 @@
+{
+  "version": 3,
+  "schema": "denncad-v3-hosted-openings",
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "b1b20904-4392-45ea-91b8-0b5d56e25414",
+      "x": -300.0,
+      "y": -192.0,
+      "w": 504.0,
+      "h": 360.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "344d62b3-a672-4adc-a5d3-a68b311e2fcc",
+      "x": 204.0,
+      "y": -96.0,
+      "w": 240.0,
+      "h": 264.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "5cc2a4b8-1964-420e-93b5-7deff0df13bb",
+      "x": -156.0,
+      "y": -336.0,
+      "w": 216.0,
+      "h": 144.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "7d96de43-88a9-4296-a647-f34fb171893b",
+      "x": -300.0,
+      "y": -192.0,
+      "w": 504.0,
+      "h": 360.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "74ae08dd-358d-467b-afdc-f6e803589b24",
+      "x": -156.0,
+      "y": 168.0,
+      "w": 216.0,
+      "h": 96.0,
+      "label": "",
+      "deck_height_in": 36.0,
+      "kind": "Porch",
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "736fa500-63fe-4b11-ab99-d0ed9c6855f7",
+      "x": -300.0,
+      "y": -192.0,
+      "w": 504.0,
+      "h": 360.0,
+      "label": "",
+      "pitch": 9.5,
+      "_story": 2,
+      "ridge": "y",
+      "roof_style": "mansard",
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "124dbc1a-5ca9-49fe-9b4a-9effb8b4890d",
+      "x": 204.0,
+      "y": -96.0,
+      "w": 240.0,
+      "h": 264.0,
+      "label": "",
+      "pitch": 6.5,
+      "ridge": "y",
+      "roof_style": "hip",
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "659f793a-0070-4a32-99eb-8434aefe1d32",
+      "x": -156.0,
+      "y": -336.0,
+      "w": 216.0,
+      "h": 144.0,
+      "label": "",
+      "pitch": 0.5,
+      "ridge": "x",
+      "roof_style": "flat",
+      "slope_dir": 1,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "b999f6d9-d982-4057-8066-b09ab538f7c8",
+      "x": -44.0,
+      "y": 168.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": 180.0,
+      "door_style": "entry",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "b8b70071-6fd2-417c-9dfd-d8344a153c7d",
+      "x": -108.0,
+      "y": 168.0,
+      "width": 192.0,
+      "height": 84.0,
+      "rotation": 180.0,
+      "door_style": "overhead",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "4ae26bda-a0aa-4923-aec3-d9aff128520d",
+      "x": 192.0,
+      "y": 168.0,
+      "width": 192.0,
+      "height": 84.0,
+      "rotation": 180.0,
+      "door_style": "overhead",
+      "layer_idx": 0
+    }
+  ],
+  "estimator": {
+    "concrete_supply": "auto",
+    "truss_source": "bought",
+    "wind_speed_mph": 115,
+    "wind_exposure": "B",
+    "ground_snow_psf": 30,
+    "prefer_2ply_beams": false,
+    "lumber_species": "SP",
+    "roof_framing": "truss",
+    "stick_roof_style": "gable",
+    "rafter_overhang_ft": 1.5,
+    "include_siding": true,
+    "foundation_label": "Footer & CMU Block",
+    "pb_band_size": "",
+    "pb_hole_dia_in": 0.0,
+    "pb_bags_per_hole": 0.0,
+    "building_type": "building",
+    "building_type_label": "House - Two Story",
+    "ceiling_ht_ft": 8.0,
+    "pb_col_height_ft": 12.0,
+    "deck_cover": {
+      "style": "awning",
+      "roofing": "shingles",
+      "pitch": 2.0
+    },
+    "siding_pick": "brick"
+  }
+}

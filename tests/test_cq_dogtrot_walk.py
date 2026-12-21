@@ -85,11 +85,11 @@ def test_preset_38_bundled_and_listed(win):
     assert ("Appalachian Dogtrot Cabin", "appalachian-dogtrot-cabin.acad") in drawing_library.HOUSE_PRESETS
     presets = drawing_library.list_house_presets()
     names = [n for n, _p in presets]
-    assert len(presets) == 49, names
+    assert len(presets) == 50, names
     assert "Appalachian Dogtrot Cabin" in names
     pairs = [(a.text(), a.data()) for a in win._house_presets_menu.actions()]
     assert ("Appalachian Dogtrot Cabin", "appalachian-dogtrot-cabin.acad") in pairs
-    assert len(pairs) == 49
+    assert len(pairs) == 50
 
 
 def test_preset_38_opens_and_items_intact(win):
