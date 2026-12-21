@@ -80,7 +80,7 @@ def test_preset_41_bundled_and_listed():
 
     presets = list_house_presets()
     names = [Path(fn).name for _label, fn in presets]
-    assert len(presets) == 44, names
+    assert len(presets) == 45, names
     assert PRESET_NAME in names
     assert house_preset_path(PRESET_NAME) == PRESET_PATH
 

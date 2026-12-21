@@ -48,7 +48,33 @@ def _bb(f):
     return min(xs), min(ys), min(zs), max(xs), max(ys), max(zs)
 
 
+_WIN = []
+
+
+def _window():
+    """The real MainWindow, opened headless (offscreen)."""
+    if not _WIN:
+        from tests._offscreen import app
+        app()
+        from mainwindow import MainWindow
+        _WIN.append(MainWindow())
+    return _WIN[0]
+
+
 def _faces(name=PRESET_NAME):
+    """Batch 44: build through the REAL app path (MainWindow opens the preset and
+    builds 3D with the drawing's estimator settings). Batch 43 called
+    build_model(items, foundation='crawl', stories=2, rich=True) without
+    est_settings, so the brick villa was modelled with vinyl siding, its porch got
+    a ledger, and the test passed while live 3D still put the stairs on the west
+    side (a brick veneer wall takes no ledger)."""
+    w = _window()
+    assert w._open_preset(name), name
+    return w._build_3d_faces('', rich=True)[0]
+
+
+def _faces_bare(name=PRESET_NAME):
+    """The old model-only path (no estimator settings), kept for comparison."""
     data = json.loads((REPO / "assets" / "presets" / name).read_text(encoding="utf-8"))
     return v3.build_model(data["items"], foundation="crawl", stories=2, rich=True)
 
@@ -62,7 +88,7 @@ def test_preset_44_bundled_and_listed():
     assert len(data.get("items") or []) == 27
     presets = list_house_presets()
     names = [Path(fn).name for _label, fn in presets]
-    assert len(presets) == 44, names
+    assert len(presets) == 45, names
     assert ("Italianate Villa", PRESET_NAME) in [
         (label, Path(fn).name) for label, fn in presets]
     assert house_preset_path(PRESET_NAME).resolve() == PRESET_PATH.resolve()
@@ -101,9 +127,20 @@ def test_bug1_front_porch_stairs_on_front_edge_toward_walkway():
 
 def test_bug1_rear_deck_stairs_stay_on_west_end():
     faces = _faces()
-    west = [_bb(f) for f in faces if f.get("m") == "deck"
-            and _bb(f)[3] < -120.5 and _bb(f)[1] > -170.0 and _bb(f)[4] < -95.0]
-    assert west, "rear deck lost its west-end stairs"
+    # Batch 44: on the real app path the brick villa's rear deck has no ledger
+    # (veneer wall), and its stairs come off the deck's east end (x 120..160),
+    # which is what Wren saw and passed in the live spot-check. The model-only
+    # path (vinyl default, ledger on y1) puts them on the west end.
+    rear = [_bb(f) for f in faces if f.get("m") == "deck"
+            and (_bb(f)[0] > 120.5 or _bb(f)[3] < -120.5)
+            and _bb(f)[1] > -170.0 and _bb(f)[4] < -95.0
+            and _bb(f)[3] - _bb(f)[0] > 1.0]
+    assert rear, "rear deck lost its end stairs"
+    assert all(b[0] > 120.5 for b in rear), rear
+    bare = [_bb(f) for f in _faces_bare() if f.get("m") == "deck"
+            and _bb(f)[3] < -120.5 and _bb(f)[1] > -170.0 and _bb(f)[4] < -95.0
+            and _bb(f)[3] - _bb(f)[0] > 1.0]
+    assert bare, "model-only path lost its west-end rear stairs"
 
 
 def test_bug1_greek_revival_and_dogtrot_stairs_unchanged():
@@ -133,6 +170,8 @@ def _wall_plane_materials(name, planes, y_lo, y_hi):
                     continue
                 if p[:, 2].min() < y_lo or p[:, 2].max() > y_hi:
                     continue
+                if p[:, 2].max() - p[:, 2].min() < 8.0:
+                    continue    # Batch 44: skip the 3.6 in corner-post return faces
                 story = 1 if p[:, 1].mean() < 96.0 else 2
                 hits.setdefault((round(plane), story), set()).add(str(m.material))
     return hits
@@ -170,6 +209,52 @@ def test_bug2_skin_swap_limited_to_porch_facing_reversed_walls():
             _faces(cur[0])
     finally:
         v3._swap_reversed_wall_skins = orig
+    # Batch 44: Preset #45 Acadian Creole Cottage has the same porch-facing
+    # reversed wall skins and gets the same correction (4 faces).
     assert set(swapped) <= {"italianate-villa.acad", "mediterranean-courtyard.acad",
-                            "shouse-metal-barndo.acad"}, swapped
+                            "shouse-metal-barndo.acad",
+                            "acadian-creole-cottage.acad"}, swapped
     assert swapped.get("italianate-villa.acad") == 8, swapped
+
+
+def test_bug1_live_path_passes_brick_settings_and_porch_has_no_ledger():
+    # Documents the divergence: the app path hands build_model the brick
+    # (masonry) estimator settings, and the porch then has no ledger.
+    w = _window()
+    assert w._open_preset(PRESET_NAME)
+    seen = []
+    orig_bm = v3.build_model
+    orig_ss = v3._deck_stair_side
+
+    def bm(*a, **k):
+        seen.append(k.get('est_settings'))
+        return orig_bm(*a, **k)
+
+    calls = []
+
+    def ss(lay, house_items=None):
+        r = orig_ss(lay, house_items)
+        calls.append((lay.get('kind'), (lay.get('ledger') or {}).get('edge'), r))
+        return r
+
+    import mainwindow  # noqa: F401
+    v3.build_model = bm
+    v3._deck_stair_side = ss
+    try:
+        w._build_3d_faces('', rich=True)
+    finally:
+        v3.build_model = orig_bm
+        v3._deck_stair_side = orig_ss
+    assert seen and seen[-1] is not None
+    assert 'masonry' in str(getattr(seen[-1], 'siding_type', '')).lower()
+    porch = [c for c in calls if c[0] == 'Porch']
+    assert porch and all(c[1] is None for c in porch), porch
+    assert all(c[2] == 'y1' for c in porch), porch
+
+
+def test_bug1_front_stairs_match_between_app_path_and_model_path():
+    for faces in (_faces(), _faces_bare()):
+        deck = [_bb(f) for f in faces if f.get('m') == 'deck']
+        assert [b for b in deck if b[1] > 168.5]
+        assert [b for b in deck
+                if b[3] < -168.5 and b[0] > -240.0 and b[1] > 90.0 and b[4] < 175.0] == []

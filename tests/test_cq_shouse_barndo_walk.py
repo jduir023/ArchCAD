@@ -92,10 +92,10 @@ def test_preset_40_bundled_and_listed(win):
     presets = drawing_library.list_house_presets()
     names = [name for name, _p in presets]
     assert "Shouse Metal Barndominium" in names
-    assert len(presets) == 44, names
+    assert len(presets) == 45, names
     pairs = [(a.text(), a.data()) for a in win._house_presets_menu.actions()]
     assert ("Shouse Metal Barndominium", "shouse-metal-barndo.acad") in pairs
-    assert len(pairs) == 44
+    assert len(pairs) == 45
 
 
 def test_preset_40_opens_and_items_intact(win):

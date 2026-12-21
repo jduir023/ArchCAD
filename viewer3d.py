@@ -10244,7 +10244,14 @@ def _deck_stair_side(lay, house_items=None):
     # enclosed house takes any free edge that faces the plan front, whichever edge
     # carries the ledger. (Appalachian Dogtrot's front porch lies along the side
     # perpendicular to its entry-based front direction; its side stairs stay.)
-    if lay.get('covered_porch') and led:
+    # Batch 44: the rule above also required a ledger. A brick / masonry veneer
+    # wall never takes a ledger (takeoff_rules.ledger_allowed, R507.9.1.1), and the
+    # live app passes the estimator settings, so the brick Italianate Villa's porch
+    # has ledger None and the stairs still left the west side in live 3D. The
+    # Batch 43 headless test called build_model without est_settings (siding
+    # default vinyl), so a ledger was found and the test passed. The ledger edge
+    # plays no part in picking the front edge, so the rule no longer needs one.
+    if lay.get('covered_porch'):
         fd = lay.get('front_dir')
         if fd is not None:
             enc = [_plan_rect(d) for d in (house_items or ())
