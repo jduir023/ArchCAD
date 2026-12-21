@@ -7658,13 +7658,14 @@ def _roof_shed(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
     return faces
 
 
-def _gambrel_rake_kit(faces, ends, prof, eave_edges, e, ze, lift, along_y):
-    """Dutch Colonial owner catch (Dec 17, 2026): gambrel gable ends get the gable rake
-    kit -- the roof runs past the end wall by the rake overhang, with a fly-rafter rake
-    board (fascia) following the two-slope gambrel profile (steep lower slope and shallow
-    upper slope, both sides), a sloped soffit back to the wall under it, and the eave
-    fascia / corner returns closed across the rake overhang. ends: [(a_wall, a_out)]."""
+def _gambrel_rake_kit(faces, ends, prof, eave_edges, e, ze, lift, along_y, plate_z=None):
+    """Dutch Colonial owner catch (Dec 17, 2026) + Batch 48 flared-eave update:
+    gambrel gable ends get the gable rake kit -- the roof runs past the end wall by
+    the rake overhang, with 4 fly-rafter rake boards (steep lower + shallow upper,
+    both sides) from the wall plate to the ridge, sloped rake soffits under them,
+    and flared eave fascia / soffit returns across the eave overhang."""
     fascia_h = FASCIA_H
+    h_plate = float(plate_z) if plate_z is not None else float(prof[0][1])
 
     def P(sv, a, z):
         return (sv, a, z) if along_y else (a, sv, z)
@@ -7683,17 +7684,21 @@ def _gambrel_rake_kit(faces, ends, prof, eave_edges, e, ze, lift, along_y):
                          P(sb, a_out, zb - fascia_h), P(sa, a_out, za - fascia_h)],
                  'soffit', lift)
             faces[-1]['part'] = 'rake_soffit'
-        # Eave fascia returns across the rake overhang, and the cheek on the wall line
-        # that closes the step between the flat eave soffit and the sloped rake soffit.
+        # Flared eave overhang rake return + eave fascia return + wall-line cheek
         for s_e, s_w in eave_edges:
             lo_a, hi_a = min(a_wall, a_out), max(a_wall, a_out)
             _add(faces, [P(s_e, lo_a, ze - fascia_h), P(s_e, hi_a, ze - fascia_h),
                          P(s_e, hi_a, ze), P(s_e, lo_a, ze)], 'fascia', lift)
             faces[-1]['part'] = 'rake_fascia'
-            # rake soffit height over the wall line, under the lower slope
-            run = abs(s_e - s_w)
-            k = (prof[1][1] - prof[0][1]) / max(abs(prof[1][0] - prof[0][0]), 1e-6)
-            z_w = ze + k * run - fascia_h
+            if abs(s_e - s_w) >= 0.5:
+                _add(faces, [P(s_e, a_out, ze - fascia_h), P(s_w, a_out, h_plate - fascia_h),
+                             P(s_w, a_out, h_plate), P(s_e, a_out, ze)], 'fascia', lift)
+                faces[-1]['part'] = 'rake_fascia'
+                _add(faces, [P(s_e, a_wall, ze - fascia_h), P(s_w, a_wall, h_plate - fascia_h),
+                             P(s_w, a_out, h_plate - fascia_h), P(s_e, a_out, ze - fascia_h)],
+                     'soffit', lift)
+                faces[-1]['part'] = 'eave_soffit'
+            z_w = h_plate - fascia_h
             if z_w <= ze:
                 cheek = [P(s_e, a_wall, ze - fascia_h), P(s_w, a_wall, z_w),
                          P(s_w, a_wall, ze), P(s_e, a_wall, ze)]
@@ -7707,14 +7712,14 @@ def _gambrel_rake_kit(faces, ends, prof, eave_edges, e, ze, lift, along_y):
 
 def _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift, along_y=True,
                   rakes=(True, True)):
-    """Steep lower slope, shallow upper slope. The gable spans the width (ridge along y)
-    unless along_y is False (ridge along x: a wing piece whose ridge runs that way).
-    rakes: (low end, high end) along the ridge -- gable ends get the gable-style rake
-    overhang with fly rafters and two-slope rake boards (off on an end tied into
-    another roof)."""
+    """Steep lower slope, shallow upper slope, with a flared/kicked eave overhang
+    (Batch 48: steep lower slope terminates at the wall plate h and flares out at
+    <= 3.5/12 across the eave overhang so eaves/fascia stay cleanly above wall
+    windows and framing rafters seat on the wall plate instead of plunging past it)."""
     faces = []
     steep = min(16.0, pitch + 6.0) / 12.0
     shallow = max(3.0, pitch * 0.55) / 12.0
+    eave_slope = min(shallow, 3.5 / 12.0)
     along_y = bool(along_y)
     r = _rake_overhang(e) if e >= 1 else 0.0
     rk0 = r if (rakes is None or rakes[0]) else 0.0
@@ -7726,13 +7731,21 @@ def _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift, along_y=True,
         rz = z_b + (run - b) * shallow
         midx = (minx + maxx) / 2
         xl, xr = minx + b, maxx - b
-        ze = h - e * steep
+        ze = h - e * eave_slope
         y0, y1 = miny - rk0, maxy + rk1
-        _add(faces, [(minx - e, y0, ze), (minx - e, y1, ze),
+        if e > 0.5:
+            _add(faces, [(minx - e, y0, ze), (minx - e, y1, ze),
+                         (minx, y1, h), (minx, y0, h)], 'roof', lift)
+            faces[-1]['part'] = 'eave_skirt'
+        _add(faces, [(minx, y0, h), (minx, y1, h),
                      (xl, y1, z_b), (xl, y0, z_b)], 'roof', lift)
         _add(faces, [(xl, y0, z_b), (xl, y1, z_b),
                      (midx, y1, rz), (midx, y0, rz)], 'roof', lift)
-        _add(faces, [(maxx + e, y0, ze), (maxx + e, y1, ze),
+        if e > 0.5:
+            _add(faces, [(maxx + e, y0, ze), (maxx + e, y1, ze),
+                         (maxx, y1, h), (maxx, y0, h)], 'roof', lift)
+            faces[-1]['part'] = 'eave_skirt'
+        _add(faces, [(maxx, y0, h), (maxx, y1, h),
                      (xr, y1, z_b), (xr, y0, z_b)], 'roof', lift)
         _add(faces, [(xr, y0, z_b), (xr, y1, z_b),
                      (midx, y1, rz), (midx, y0, rz)], 'roof', lift)
@@ -7743,8 +7756,8 @@ def _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift, along_y=True,
         _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, True)
         ends = ([(miny, y0)] if rk0 >= 0.5 else []) + ([(maxy, y1)] if rk1 >= 0.5 else [])
         _gambrel_rake_kit(faces, ends,
-                          [(minx - e, ze), (xl, z_b), (midx, rz), (xr, z_b), (maxx + e, ze)],
-                          [(minx - e, minx), (maxx + e, maxx)], e, ze, lift, True)
+                          [(minx, h), (xl, z_b), (midx, rz), (xr, z_b), (maxx, h)],
+                          [(minx - e, minx), (maxx + e, maxx)], e, ze, lift, True, plate_z=h)
     else:
         run = D / 2
         b = run * 0.42
@@ -7752,13 +7765,21 @@ def _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift, along_y=True,
         rz = z_b + (run - b) * shallow
         midy = (miny + maxy) / 2
         yb, yt = miny + b, maxy - b
-        ze = h - e * steep
+        ze = h - e * eave_slope
         x0, x1 = minx - rk0, maxx + rk1
-        _add(faces, [(x0, miny - e, ze), (x1, miny - e, ze),
+        if e > 0.5:
+            _add(faces, [(x0, miny - e, ze), (x1, miny - e, ze),
+                         (x1, miny, h), (x0, miny, h)], 'roof', lift)
+            faces[-1]['part'] = 'eave_skirt'
+        _add(faces, [(x0, miny, h), (x1, miny, h),
                      (x1, yb, z_b), (x0, yb, z_b)], 'roof', lift)
         _add(faces, [(x0, yb, z_b), (x1, yb, z_b),
                      (x1, midy, rz), (x0, midy, rz)], 'roof', lift)
-        _add(faces, [(x0, maxy + e, ze), (x1, maxy + e, ze),
+        if e > 0.5:
+            _add(faces, [(x0, maxy + e, ze), (x1, maxy + e, ze),
+                         (x1, maxy, h), (x0, maxy, h)], 'roof', lift)
+            faces[-1]['part'] = 'eave_skirt'
+        _add(faces, [(x0, maxy, h), (x1, maxy, h),
                      (x1, yt, z_b), (x0, yt, z_b)], 'roof', lift)
         _add(faces, [(x0, yt, z_b), (x0, midy, rz),
                      (x1, midy, rz), (x1, yt, z_b)], 'roof', lift)
@@ -7769,8 +7790,8 @@ def _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift, along_y=True,
         _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, False)
         ends = ([(minx, x0)] if rk0 >= 0.5 else []) + ([(maxx, x1)] if rk1 >= 0.5 else [])
         _gambrel_rake_kit(faces, ends,
-                          [(miny - e, ze), (yb, z_b), (midy, rz), (yt, z_b), (maxy + e, ze)],
-                          [(miny - e, miny), (maxy + e, maxy)], e, ze, lift, False)
+                          [(miny, h), (yb, z_b), (midy, rz), (yt, z_b), (maxy, h)],
+                          [(miny - e, miny), (maxy + e, maxy)], e, ze, lift, False, plate_z=h)
     return faces
 
 
@@ -13319,7 +13340,7 @@ def _roof_planes(faces):
     """Upward-facing roof planes of one convex roof: [(nx, ny, nz, d)] with n.p = d, nz > 0."""
     out = []
     for f in faces:
-        if f.get('m') != 'roof':
+        if f.get('m') != 'roof' or f.get('part') == 'eave_skirt':
             continue
         vs = f.get('v') or ()
         if len(vs) < 3:
@@ -14471,6 +14492,29 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                                  float(q.get('plate_in') or plate_z))
                                 for q in _wsrc
                             ]
+                        elif _mixed:
+                            # Batch 48: clip manual-section ceiling chords to each drawn
+                            # roof section's own footprint instead of spanning the whole
+                            # plan bounding box into open air (Preset #48 north wall).
+                            _mrects = []
+                            for _mq in (items or ()):
+                                if _mq.get('type') != 'roof':
+                                    continue
+                                if str(_mq.get('roof_style') or '').strip().lower() == 'valley_triangle':
+                                    continue
+                                try:
+                                    _mx, _my = float(_mq.get('x', 0)), float(_mq.get('y', 0))
+                                    _mw, _mh = float(_mq.get('w', 0)), float(_mq.get('h', 0))
+                                except (TypeError, ValueError):
+                                    continue
+                                if _mw >= 24.0 and _mh >= 24.0:
+                                    _mpz = _num_or_none(_mq.get('plate_in'))
+                                    if _mpz is None:
+                                        _mst = _item_story(_mq)
+                                        _mpz = 0.0 if _mst == 0 else max(1, _mst) * float(wall_h)
+                                    _mrects.append((_mx, _my, _mx + _mw, _my + _mh, float(_mpz)))
+                            if _mrects:
+                                _pf_rects = _mrects
                     _build_plane_frame(faces, raw, bb, plate_z, _pf_rects,
                                        pitch=roof_pitch, eave_in=eave_in,
                                        roof_style=style, rafters=not hip_groups,
@@ -14763,6 +14807,12 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
             for _pr in g['items']:
                 if _pr.get('type') == 'room':
                     _add_kind_deck(faces, g, kind, [], _dd.design_deck(_pr), terrain_z=_terrain_z_at)
+            _patio_rfs = [d for d in g['items'] if d.get('type') == 'roof']
+            if _patio_rfs and include_roof:
+                _add_deck_roof_sections(
+                    faces, _patio_rfs, items, wall_h, roof_pitch, eave_in,
+                    roof_style, _n_stories, roofing, pole, _grade_z(kind), _grade_z(kind),
+                    house_bb=(primary or {}).get('bb'), is_porch=False, structure=structure)
             continue
         if g['kind'] == 'deck':
             import takeoff_rules as _dd
@@ -14879,27 +14929,17 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                             _add_deck_cover(faces, _frk, _cv, wall_h, _grade_z(kind),
                                             deck_h_in=float(_lay['height_in']), stair_gap=_sg)
                             _wrap_cover_done(_wrap_covers, _dr, faces, _frk, _cv)
-                # A porch roof that is drawn (a roof item over the porch) is kept.
-                # It follows the house roof: the 3D Gable/Hip pick and the house
-                # pitch, with the house eave, not a flat slab.
-                for _rf in [d for d in g['items'] if d.get('type') == 'roof']:
-                    _rb = _footprint(_rf)
-                    if _rb and _dd.stored_kind(_kr[0]) == 'Porch':
-                        _gz = _grade_z(kind) + float(_kr[0].get('deck_height_in') or 36.0)
-                        _rz = _gz + float(wall_h)
-                        _pst = roof_style if roof_style in ROOF_STYLES else 'gable'
-                        _hg = (roof_style == 'gable' and primary is not None
-                               and not any(_roof_is_explicit(d) for d in items))
-                        _pr_det = ('mac_d' if roofing == 'ribbed_metal' else
-                                   'standing_seam' if roofing == 'standing_seam' else
-                                   'metal' if roofing == 'metal' else 'shingles')
-                        for _f in _porch_roof_faces(
-                                _rb, _rz, roof_pitch, _pst, eave_in,
-                                (primary or {}).get('bb'),
-                                wall_h * max(1, int(_n_stories)), _hg):
-                            if _f.get('m') in ('roof', 'ridge'):
-                                _f['detail'] = _pr_det
-                            faces.append(_f)
+                # Batch 48: render manual roof sections placed over a Deck or Porch
+                # in both 3D Furnished and 3D Framing (preserving legacy Porch roof items).
+                _deck_rfs = [d for d in g['items'] if d.get('type') == 'roof']
+                if _deck_rfs and include_roof:
+                    _d_top = _grade_z(kind) + float(_kr[0].get('deck_height_in') or 36.0)
+                    _add_deck_roof_sections(
+                        faces, _deck_rfs, items, wall_h, roof_pitch, eave_in,
+                        roof_style, _n_stories, roofing, pole, _d_top, _grade_z(kind),
+                        house_bb=(primary or {}).get('bb'),
+                        is_porch=(_dd.stored_kind(_kr[0]) == 'Porch'),
+                        structure=structure)
                 continue
             _fr = _drawn_deck_frame(primary['bb'], g['bb']) if primary else None
             _hr = [d for d in (primary or {}).get('items', ())
@@ -14930,9 +14970,15 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                    and _fl._est()._post_at_room(d, _room)]
             _add_drawn_deck(faces, g['bb'], kind, surface=_dsurf, frame=_fr,
                             house_rooms=_hr, spacing=_sp, drawn_posts=_dp)
+            _leg_rfs = [d for d in g['items'] if d.get('type') == 'roof']
             _cv = _room_cover(_room, _dcov)
-            if _fr and _cv:
+            if _fr and _cv and not _leg_rfs:
                 _add_deck_cover(faces, _fr, _cv, wall_h, _grade_z(kind))
+            if _leg_rfs and include_roof:
+                _add_deck_roof_sections(
+                    faces, _leg_rfs, items, wall_h, roof_pitch, eave_in,
+                    roof_style, _n_stories, roofing, pole, 0.0, _grade_z(kind),
+                    house_bb=(primary or {}).get('bb'), is_porch=False, structure=structure)
             continue
         # A-frame walk bug 5: a loft tucked inside the roof is not a story of its own
         # (the roof stands on the floor below's plate, over it).
@@ -14954,6 +15000,126 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
             # of the ground-floor outside walls instead.
             _lower_level_stone_band(faces)
     return _finish_trees(faces, items, wall_h)
+
+
+def _add_deck_roof_sections(faces, roof_items, all_items, wall_h, roof_pitch, eave_in,
+                            roof_style, n_stories, roofing, pole, deck_top_z, grade_z,
+                            house_bb=None, is_porch=False, structure='stick'):
+    """Batch 48: build manual roof sections placed over a Deck, Porch, or Patio in
+    both 3D Furnished and 3D Framing, with outer-edge support posts and header beam."""
+    if not roof_items:
+        return
+    _pr_det = ('mac_d' if roofing == 'ribbed_metal' else
+               'standing_seam' if roofing == 'standing_seam' else
+               'metal' if roofing == 'metal' else 'shingles')
+    _mac_rgb = None
+    if roofing == 'ribbed_metal':
+        _rc = (pole or {}).get('roof_color') if isinstance(pole, dict) else None
+        if _rc:
+            _mac_rgb = _mac_panel_rgb(_rc)
+    for _rf in roof_items:
+        _rb = _footprint(_rf)
+        if not _rb:
+            continue
+        _st_raw = str(_rf.get('roof_style') or '').strip().lower()
+        if _st_raw in _ALL_PIECE_STYLES:
+            _pz = _num_or_none(_rf.get('plate_in'))
+            if _pz is None:
+                if float(deck_top_z) <= 6.0:
+                    _pz = min(float(wall_h), float(deck_top_z) + 88.0)
+                else:
+                    _pz = float(deck_top_z) + float(wall_h)
+            _rf_c = dict(_rf, plate_in=float(_pz))
+            if _st_raw == 'gable':
+                _rf_faces = _elev_roof_faces(
+                    [dict(_rf_c, ridge=_rf_c.get('ridge') or 'y')],
+                    wall_h, roof_pitch, eave_in, n_stories) or []
+            else:
+                _rf_faces = _drawn_shape_roof_faces(
+                    all_items, wall_h, roof_pitch, eave_in, _st_raw,
+                    n_stories, pieces=[_rf_c]) or []
+            for _f in _rf_faces:
+                _f['detail'] = _pr_det
+                if _mac_rgb and _f.get('m') in ('roof', 'ridge') and not _f.get('rgb'):
+                    _f['rgb'] = _mac_rgb
+                faces.append(_f)
+            # Outer-edge support posts (6x6) + header beam so the deck roof is supported
+            _x0, _y0, _x1, _y1 = _rb
+            _bd = 7.5
+            _ps = 5.5
+            _z_bot = float(deck_top_z)
+            _z_top = float(_pz)
+            if _z_top - _z_bot > 24.0:
+                _edges = []
+                if _st_raw == 'shed' and 'slope_dir' in _rf_c:
+                    _sd = int(_rf_c.get('slope_dir', 0) or 0) % 4
+                    if _sd == 0:
+                        _edges.append(('y', _y1 - _ps * 0.5, _x0, _x1))
+                    elif _sd == 2:
+                        _edges.append(('y', _y0 + _ps * 0.5, _x0, _x1))
+                    elif _sd == 1:
+                        _edges.append(('x', _x0 + _ps * 0.5, _y0, _y1))
+                    else:
+                        _edges.append(('x', _x1 - _ps * 0.5, _y0, _y1))
+                elif house_bb is not None:
+                    _frk = _drawn_deck_frame(house_bb, _rb)
+                    if _frk:
+                        _ou = _frk['outer']
+                        _a0 = min(_frk['along0'], _frk['along1'])
+                        _a1 = max(_frk['along0'], _frk['along1'])
+                        _ins = -_ps * 0.5 if _frk['outward'] > 0 else _ps * 0.5
+                        _edges.append(('x' if _frk['side_x'] else 'y', _ou + _ins, _a0, _a1))
+                if not _edges:
+                    _edges = [('y', _y0 + _ps * 0.5, _x0, _x1), ('y', _y1 - _ps * 0.5, _x0, _x1)]
+                for _ax, _pos, _a0, _a1 in _edges:
+                    _span = _a1 - _a0
+                    if _span < 12.0:
+                        continue
+                    _n_posts = max(2, int(math.ceil(_span / 96.0)) + 1)
+                    for _pi in range(_n_posts):
+                        _a = (_a0 + _ps * 0.5) + _pi * max(0.0, _span - _ps) / max(1, _n_posts - 1)
+                        if _ax == 'y':
+                            _pts = [(_a - _ps * 0.5, _pos - _ps * 0.5), (_a + _ps * 0.5, _pos - _ps * 0.5),
+                                    (_a + _ps * 0.5, _pos + _ps * 0.5), (_a - _ps * 0.5, _pos + _ps * 0.5)]
+                        else:
+                            _pts = [(_pos - _ps * 0.5, _a - _ps * 0.5), (_pos + _ps * 0.5, _a - _ps * 0.5),
+                                    (_pos + _ps * 0.5, _a + _ps * 0.5), (_pos - _ps * 0.5, _a + _ps * 0.5)]
+                        _st_idx = len(faces)
+                        _prism(faces, _pts, _z_bot, _z_top - _bd, 'cover_frame', 1)
+                        _tag_faces(faces, _st_idx, 'coverpost', None)
+                    # Header beam across the posts
+                    if _ax == 'y':
+                        _bpts = [(_a0, _pos - 1.5), (_a1, _pos - 1.5), (_a1, _pos + 1.5), (_a0, _pos + 1.5)]
+                    else:
+                        _bpts = [(_pos - 1.5, _a0), (_pos + 1.5, _a0), (_pos + 1.5, _a1), (_pos - 1.5, _a1)]
+                    _prism(faces, _bpts, _z_top - _bd, _z_top, 'cover_frame', 1)
+            # 3D Framing rafters & ledger/fascia beams
+            if structure != 'pole':
+                _n0 = len(faces)
+                if _st_raw in _EXTRA_PIECE_STYLES or (_st_raw == 'shed' and 'slope_dir' in _rf_c):
+                    from roof_sections import build_section_framing
+                    build_section_framing(faces, [_rf_c], wall_h, roof_pitch, eave_in)
+                else:
+                    _p_val = float(_num_or_none(_rf_c.get('pitch', _rf_c.get('roof_pitch'))) or roof_pitch or 6.0)
+                    _e_val = float(_num_or_none(_rf_c.get('overhang_in')) or eave_in)
+                    _build_plane_frame(
+                        faces, _rf_faces, _rb, float(_pz),
+                        [(_rb[0], _rb[1], _rb[2], _rb[3], float(_pz))],
+                        pitch=_p_val, eave_in=_e_val, roof_style=_st_raw,
+                        rafters=True, chords=True)
+                for _ff in faces[_n0:]:
+                    _ff['nofit'] = True
+        elif is_porch:
+            _rz = float(deck_top_z) + float(wall_h)
+            _pst = roof_style if roof_style in ROOF_STYLES else 'gable'
+            _hg = (roof_style == 'gable' and house_bb is not None
+                   and not any(_roof_is_explicit(d) for d in all_items))
+            for _f in _porch_roof_faces(
+                    _rb, _rz, roof_pitch, _pst, eave_in,
+                    house_bb, wall_h * max(1, int(n_stories)), _hg):
+                if _f.get('m') in ('roof', 'ridge'):
+                    _f['detail'] = _pr_det
+                faces.append(_f)
 
 
 def _lower_level_stone(faces):

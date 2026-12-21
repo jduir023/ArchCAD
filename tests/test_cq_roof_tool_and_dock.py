@@ -59,9 +59,9 @@ def test_preset_47_bundled_verbatim_and_listed():
 
     presets = drawing_library.list_house_presets(REPO)
     names = [name for name, _path in presets]
-    assert len(presets) == 48, f"Expected 48 presets, got {len(presets)}: {names}"
+    assert len(presets) == 49, f"Expected 49 presets, got {len(presets)}: {names}"
     assert "Pole Barn Horse Stable" in names
-    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 48
+    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 49
 
 
 # ── 2. Undockable & redockable left panel ─────────────────────────────────────

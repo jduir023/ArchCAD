@@ -56,7 +56,9 @@ def test_flat_roof_is_level_on_every_piece():
 def test_gambrel_has_a_steep_and_a_shallow_slope_each_side():
     faces = _build('gambrel')
     roof = _roof(faces)
-    assert len(roof) == 8                                  # 4 planes per piece
+    main_roof = [f for f in roof if f.get('part') != 'eave_skirt']
+    assert len(main_roof) == 8                             # 4 main planes per piece
+    assert len(roof) == 12                                 # + 2 flared eave skirts per piece
     slopes = set()
     for f in roof:
         (x0, y0, z0), (x1, y1, z1) = f['v'][0], f['v'][2]

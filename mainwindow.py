@@ -3052,6 +3052,7 @@ class MainWindow(QMainWindow):
         self._roof_overlay_pitch.setDecimals(1)
         self._roof_overlay_pitch.setSingleStep(0.5)
         self._roof_overlay_pitch.setSuffix('/12')
+        self._roof_overlay_pitch.setKeyboardTracking(False)
         self._roof_overlay_pitch.setFixedWidth(74)
         self._roof_overlay_pitch.setToolTip(
             'Adjust roof section pitch directly on the drawing (synced with Properties).')
@@ -3590,6 +3591,7 @@ class MainWindow(QMainWindow):
         self._prop_roof_pitch_spin.setDecimals(1)
         self._prop_roof_pitch_spin.setSingleStep(0.5)
         self._prop_roof_pitch_spin.setSuffix('/12')
+        self._prop_roof_pitch_spin.setKeyboardTracking(False)
         self._prop_roof_pitch_spin.setFixedWidth(148)
         self._prop_roof_pitch_spin.setToolTip(
             'Exact pitch for the selected roof section (0-24/12). Synced with on-drawing input.')
@@ -12760,13 +12762,15 @@ class MainWindow(QMainWindow):
             self._props_updating = True
             try:
                 if hasattr(self, '_prop_roof_pitch_spin'):
-                    self._prop_roof_pitch_spin.blockSignals(True)
-                    self._prop_roof_pitch_spin.setValue(float(pv))
-                    self._prop_roof_pitch_spin.blockSignals(False)
+                    if not (self._prop_roof_pitch_spin.hasFocus() and abs(self._prop_roof_pitch_spin.value() - float(pv)) < 1e-6):
+                        self._prop_roof_pitch_spin.blockSignals(True)
+                        self._prop_roof_pitch_spin.setValue(float(pv))
+                        self._prop_roof_pitch_spin.blockSignals(False)
                 if hasattr(self, '_roof_overlay_pitch'):
-                    self._roof_overlay_pitch.blockSignals(True)
-                    self._roof_overlay_pitch.setValue(float(pv))
-                    self._roof_overlay_pitch.blockSignals(False)
+                    if not (self._roof_overlay_pitch.hasFocus() and abs(self._roof_overlay_pitch.value() - float(pv)) < 1e-6):
+                        self._roof_overlay_pitch.blockSignals(True)
+                        self._roof_overlay_pitch.setValue(float(pv))
+                        self._roof_overlay_pitch.blockSignals(False)
                 label = f'{int(round(float(pv)))}/12'
                 idx = self._prop_pitch.findText(label)
                 if idx >= 0:
@@ -12807,9 +12811,10 @@ class MainWindow(QMainWindow):
         self._roof_overlay_lbl.setText(section_display_name(item.effective_style()))
         self._roof_overlay_pitch.setVisible(not is_flat)
         if not is_flat:
-            self._roof_overlay_pitch.blockSignals(True)
-            self._roof_overlay_pitch.setValue(float(item.pitch))
-            self._roof_overlay_pitch.blockSignals(False)
+            if not (self._roof_overlay_pitch.hasFocus() and abs(self._roof_overlay_pitch.value() - float(item.pitch)) < 1e-6):
+                self._roof_overlay_pitch.blockSignals(True)
+                self._roof_overlay_pitch.setValue(float(item.pitch))
+                self._roof_overlay_pitch.blockSignals(False)
         ov.adjustSize()
         # Anchor near the top-center of the selected roof section in viewport coords
         r = item.rect()

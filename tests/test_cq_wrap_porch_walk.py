@@ -115,11 +115,11 @@ def test_preset_32_bundled_and_listed(win):
     assert ("Wrap-Around Porch Farmhouse", "wrap-around-porch-farmhouse.acad") in drawing_library.HOUSE_PRESETS
     presets = drawing_library.list_house_presets()
     names = [n for n, _p in presets]
-    assert len(presets) == 48, names
+    assert len(presets) == 49, names
     assert "Wrap-Around Porch Farmhouse" in names
     pairs = [(a.text(), a.data()) for a in win._house_presets_menu.actions()]
     assert ("Wrap-Around Porch Farmhouse", "wrap-around-porch-farmhouse.acad") in pairs
-    assert len(pairs) == 48
+    assert len(pairs) == 49
 
 
 def test_preset_32_opens(win):
