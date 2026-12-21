@@ -56,9 +56,9 @@ def test_preset48_bundled_and_registered():
 
     presets = drawing_library.list_house_presets()
     names = [p.name for _lbl, p in presets]
-    assert len(presets) == 50, f"Expected 50 presets, got {len(presets)}: {names}"
+    assert len(presets) == 51, f"Expected 51 presets, got {len(presets)}: {names}"
     assert "custom-roof-craftsman-bungalow.acad" in names
-    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 50
+    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 51
 
 
 # ── 2. Start a plan > Recent & File > Open Recent ─────────────────────────────
