@@ -12720,8 +12720,19 @@ class MainWindow(QMainWindow):
             btn.blockSignals(False)
         self._canvas._roof_style = preset['key']
         self._canvas._roof_dormer = False
-        self._canvas._roof_pitch = preset['default_pitch']
+        # Batch 52 (Walk #54 bug 3): the next dragged section uses the pitch the
+        # Roof pitch toolbar shows, instead of silently switching to the preset's
+        # default (Gable showed 4/12 but drew 6/12).
+        self._canvas._roof_pitch = self._toolbar_roof_pitch(preset['default_pitch'])
         self._set_tool(TOOL_ROOF)
+
+    def _toolbar_roof_pitch(self, fallback: float) -> float:
+        cmb = getattr(self, '_cmb_roof_pitch', None)
+        try:
+            txt = str(cmb.currentText() if cmb is not None else '').split('/')[0].strip()
+            return float(txt)
+        except (TypeError, ValueError):
+            return float(fallback)
 
     def _on_roof_snap_toggled(self, checked: bool):
         self._canvas.roof_snap_enabled = bool(checked)

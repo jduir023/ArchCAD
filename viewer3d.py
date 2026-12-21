@@ -12824,6 +12824,12 @@ def _add_house_foundation(faces, walls, bb, grade_z):
         ohds = sorted((float(op['s0']), float(op['s1']))
                       for op in (wall.get('ops') or ())
                       if op.get('style') == 'overhead' or op.get('kind') == 'overhead')
+        # Batch 52 (Walk #54 bug 2): the overhead-door foundation opening is for a
+        # garage door that drops to a slab at grade. A door whose wall stands on the
+        # raised floor (bottom at the floor line, well above grade) keeps the stem
+        # wall under it, so no foundation drop / open gap shows under its threshold.
+        if top >= -0.5 and top - float(grade_z) > 8.0:
+            ohds = []
         if top - grade_z > 0.5:
             segs = [(-half - e0, _len + half + e1)]
             for a, b in ohds:
@@ -15011,6 +15017,45 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
     return _finish_trees(faces, items, wall_h)
 
 
+def _deck_shed_tie_plate(rb, rf, pz, house_bb, roof_pitch, plate_z, deck_top_z):
+    """Batch 52: low-edge plate for a manual deck Shed whose high side abuts the main
+    building, so the high edge meets the main plate line. None = leave pz unchanged."""
+    try:
+        x0, y0, x1, y1 = (float(v) for v in rb)
+        hx0, hy0, hx1, hy1 = (float(v) for v in house_bb)
+    except (TypeError, ValueError):
+        return None
+    sd = int(rf.get('slope_dir', 0) or 0) % 4
+    tol = 3.0
+    if sd == 0:      # high at miny (north)
+        abuts = abs(y0 - hy1) <= tol and min(x1, hx1) - max(x0, hx0) >= 6.0
+        run = y1 - y0
+    elif sd == 2:    # high at maxy (south)
+        abuts = abs(y1 - hy0) <= tol and min(x1, hx1) - max(x0, hx0) >= 6.0
+        run = y1 - y0
+    elif sd == 1:    # high at maxx (east)
+        abuts = abs(x1 - hx0) <= tol and min(y1, hy1) - max(y0, hy0) >= 6.0
+        run = x1 - x0
+    else:            # 3: high at minx (west)
+        abuts = abs(x0 - hx1) <= tol and min(y1, hy1) - max(y0, hy0) >= 6.0
+        run = x1 - x0
+    if not abuts or run <= 1.0:
+        return None
+    pitch = _num_or_none(rf.get('pitch', rf.get('roof_pitch')))
+    if pitch is None or pitch < 0.01:
+        pitch = float(roof_pitch or 4.0)
+    rise = run * float(pitch) / 12.0
+    if pz + rise <= plate_z + 0.5:
+        return None                      # already ties in at or under the main plate
+    new_pz = plate_z - rise
+    # Sensible minimum clearance: keep the outer eave plate at least 3 ft above the
+    # deck surface; never raise the section above its current plate.
+    new_pz = max(new_pz, float(deck_top_z) + 36.0)
+    if new_pz >= pz - 0.25:
+        return None
+    return new_pz
+
+
 def _add_deck_roof_sections(faces, roof_items, all_items, wall_h, roof_pitch, eave_in,
                             roof_style, n_stories, roofing, pole, deck_top_z, grade_z,
                             house_bb=None, is_porch=False, structure='stick'):
@@ -15038,6 +15083,19 @@ def _add_deck_roof_sections(faces, roof_items, all_items, wall_h, roof_pitch, ea
                     _pz = min(float(wall_h), float(deck_top_z) + 88.0)
                 else:
                     _pz = float(deck_top_z) + float(wall_h)
+            # Batch 52 (Walk #54 bug 1): a manual Shed over a Deck / Porch / Patio whose
+            # high side abuts the main building ties its high edge into the main
+            # wall-plate / eave line instead of anchoring the outer eave at full plate
+            # height (which pushed the high edge ~3.5 ft above the eave on the 14 ft
+            # pole-barn lean-to). Outer eave, posts and header beam drop with it so the
+            # saved pitch is kept; only when the section has no explicit plate.
+            if (_st_raw == 'shed' and 'slope_dir' in _rf
+                    and _num_or_none(_rf.get('plate_in')) is None and house_bb is not None):
+                _tie = _deck_shed_tie_plate(_rb, _rf, float(_pz), house_bb, roof_pitch,
+                                            float(wall_h) * max(1, int(n_stories or 1)),
+                                            float(deck_top_z))
+                if _tie is not None:
+                    _pz = _tie
             _rf_c = dict(_rf, plate_in=float(_pz))
             if _st_raw == 'gable':
                 _rf_faces = _elev_roof_faces(
