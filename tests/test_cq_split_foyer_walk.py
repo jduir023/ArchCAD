@@ -150,11 +150,11 @@ def test_preset_31_bundled_and_listed(win):
     assert ("Split-Foyer Bi-Level", "split-foyer-bilevel.acad") in drawing_library.HOUSE_PRESETS
     presets = drawing_library.list_house_presets()
     names = [n for n, _p in presets]
-    assert len(presets) == 51, names
+    assert len(presets) == 52, names
     assert "Split-Foyer Bi-Level" in names
     pairs = [(a.text(), a.data()) for a in win._house_presets_menu.actions()]
     assert ("Split-Foyer Bi-Level", "split-foyer-bilevel.acad") in pairs
-    assert len(pairs) == 51
+    assert len(pairs) == 52
 
 
 def test_preset_31_opens_unsaved_as_split_foyer_bilevel(win, monkeypatch):

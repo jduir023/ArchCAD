@@ -5344,7 +5344,16 @@ def _mixed_style_roof_faces(items, wall_h, roof_pitch, eave_default, building_st
             continue
         st = _roof_piece_style(d, building_style)
         if st == 'gable':
-            gables.append(dict(d, ridge=d.get('ridge') or 'y'))
+            gd = dict(d, ridge=d.get('ridge') or 'y')
+            # Batch 51: _elev_roof_faces only sees the gable pieces, so a story-1
+            # gable section with no saved _story (Preset #51 garage wing) found no
+            # rooms there and fell back to the top storey. Decide its storey here
+            # from the full item list (footprint overlap) and pin it.
+            if (_num_or_none(gd.get('plate_in')) is None and _item_story(gd) == 1
+                    and _story_missing(gd) and int(n_stories or 1) > 1):
+                gd['_story'] = _upper_storey_default(gd, items, wall_h, n_stories)
+                gd.pop('_story_unset', None)
+            gables.append(gd)
         else:
             out.extend(_drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_default, st,
                                                n_stories, pieces=[d]) or [])

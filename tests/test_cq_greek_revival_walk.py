@@ -74,7 +74,7 @@ def test_preset_43_bundled_and_listed():
     assert len(data.get("items") or []) == 24
     presets = list_house_presets()
     names = [Path(fn).name for _label, fn in presets]
-    assert len(presets) == 51, names
+    assert len(presets) == 52, names
     assert PRESET_NAME in names
     assert house_preset_path(PRESET_NAME).resolve() == PRESET_PATH.resolve()
 

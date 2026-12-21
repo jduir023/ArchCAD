@@ -72,9 +72,9 @@ def test_preset51_bundled_and_registered():
     labels = [lbl for lbl, _p in presets]
     assert "Saltbox Ribbed Metal Farmhouse" in labels
     assert PRESET_NAME in names
-    assert len(presets) == 51, f"Expected 51 presets, got {len(presets)}: {names}"
+    assert len(presets) == 52, f"Expected 52 presets, got {len(presets)}: {names}"
     assert drawing_library.house_preset_path(PRESET_NAME) == PRESET_PATH
-    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 51
+    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 52
 
     data = _load_preset()
     assert len(data["items"]) == 18
@@ -109,7 +109,10 @@ def test_saltbox_3d_furnished_and_framing_build_cleanly():
     assert len(main) == 2, f"Expected 2 main gable slopes at 8/12, got {len(main)}"
     for f in main:
         b = _bbox(f)
-        assert b[5] - b[4] == pytest.approx(96.0, abs=1.0)
+        # Batch 51: the main roof no longer runs on over the garage wing; its rear
+        # (north) slope is bounded by the rear cat-slide wall line, so check the rise
+        # from the ridge rather than the full eave-to-ridge 96 in.
+        assert b[5] == pytest.approx(276.0, abs=1.0) and b[5] - b[4] >= 80.0
         run = b[3] - b[2]
         assert (b[5] - b[4]) / run * 12.0 == pytest.approx(8.0, abs=0.1)
     assert any(_bbox(f)[3] <= 42.5 for f in main) and any(_bbox(f)[2] >= 41.5 for f in main)
@@ -136,11 +139,41 @@ def test_saltbox_3d_furnished_and_framing_build_cleanly():
     assert any(it.get("kind") == "Deck" for it in _load_preset()["items"])
     assert any(f.get("m") == "deck" for f in faces)
 
-    # Side garage wing (x 192..408): roofed in 3D, with an east gable end.
-    garage_roof = [f for f in roof if _bbox(f)[1] > 400.0]
+    # Side garage wing (x 192..408): its own saved 6/12 perpendicular gable (ridge
+    # along y at x=300, Story-1 plate 96), not swallowed by the main 8/12 gable.
+    garage_roof = [f for f in roof if f.get("pitch") == 6.0]
     assert len(garage_roof) == 2, f"Garage wing roof missing: {len(garage_roof)}"
-    garage_gable = [f for f in faces if f.get("m") == "gable" and _bbox(f)[0] >= 407.0]
-    assert garage_gable, "Garage east gable end missing"
+    for f in garage_roof:
+        b = _bbox(f)
+        assert f.get("pitch") == 6.0, f"Garage wing roof is not its own 6/12 gable: pitch {f.get('pitch')} {b}"
+        assert b[4] < 100.0 and b[5] == pytest.approx(150.0, abs=1.0), f"Garage roof not at Story-1 plate: {b}"
+        run = (b[1] - b[0])
+        assert (b[5] - b[4]) / run * 12.0 == pytest.approx(6.0, abs=0.15), b
+    # Perpendicular: garage ridge runs along y (front-to-back), main ridge along x.
+    assert any(_bbox(f)[1] <= 300.5 for f in garage_roof) and any(_bbox(f)[0] >= 299.5 for f in garage_roof)
+    for f in garage_roof:
+        b = _bbox(f)
+        assert b[3] - b[2] > b[1] - b[0], f"Garage ridge should run along y: {b}"
+    garage_ridges = [f for f in faces if f.get("m") == "ridge" and f.get("part") is None
+                     and _bbox(f)[0] >= 290.0 and _bbox(f)[1] <= 310.0]
+    assert garage_ridges, "Garage 6/12 ridge cap missing"
+    for f in garage_ridges:
+        b = _bbox(f)
+        assert b[3] - b[2] > 200.0 and b[1] - b[0] < 12.0, f"Garage ridge not along y: {b}"
+    # Garage gable ends on its north (y=-84) and south (y=168) walls at the Story-1 plate.
+    gg_n = [f for f in faces if f.get("m") == "gable" and _bbox(f)[0] >= 191.0 and _bbox(f)[1] <= 409.0
+            and abs(_bbox(f)[2] + 84.0) < 1.0 and abs(_bbox(f)[3] + 84.0) < 1.0 and _bbox(f)[5] > 140.0]
+    gg_s = [f for f in faces if f.get("m") == "gable" and _bbox(f)[0] >= 191.0 and _bbox(f)[1] <= 409.0
+            and abs(_bbox(f)[2] - 168.0) < 1.0 and abs(_bbox(f)[3] - 168.0) < 1.0 and _bbox(f)[5] > 140.0]
+    assert gg_n and gg_s, f"Garage north/south gable ends missing: {len(gg_n)} {len(gg_s)}"
+    assert all(_bbox(f)[4] == pytest.approx(96.0, abs=1.0) for f in gg_n + gg_s)
+    # Main 2-story 8/12 gable stops at the main block's east wall (x=192), not over the garage.
+    for f in main:
+        b = _bbox(f)
+        assert b[1] < 215.0, f"Main 8/12 gable still carries over the garage wing: {b}"
+    main_east = [f for f in faces if f.get("m") == "gable" and abs(_bbox(f)[0] - 192.0) < 1.0
+                 and abs(_bbox(f)[1] - 192.0) < 1.0 and _bbox(f)[4] >= 191.0]
+    assert main_east, "Main block east gable end at x=192 missing"
 
     # Ribbed metal siding + 3 ft charcoal metal wainscot.
     wain = [f for f in faces if f.get("part") == "wainscot"]
@@ -178,6 +211,22 @@ def test_saltbox_3d_furnished_and_framing_build_cleanly():
     assert counts["rear"] > 100, counts
     assert counts["porch"] > 20, counts
     assert counts["garage"] > 50, counts
+
+    # Framing: the garage wing's own 6/12 gable rafters span along x up to a ridge
+    # along y at x=300 (perpendicular to the main block), seated at the Story-1 plate;
+    # no main-roof framing (z above ~200) runs over the garage wing.
+    def fb(f):
+        return _bbox(f)
+
+    g_raf = [f for f in frame if fb(f)[0] >= 186.0 and fb(f)[1] <= 414.0
+             and (fb(f)[1] - fb(f)[0]) > 60.0 and (fb(f)[3] - fb(f)[2]) < 4.0
+             and 80.0 < fb(f)[4] and fb(f)[5] < 160.0]
+    assert len(g_raf) >= 8, f"Garage 6/12 rafters spanning x missing: {len(g_raf)}"
+    g_ridge = [f for f in frame if 290.0 <= fb(f)[0] and fb(f)[1] <= 310.0
+               and (fb(f)[3] - fb(f)[2]) > 150.0 and fb(f)[4] > 130.0]
+    assert g_ridge, "Garage framing ridge along y at x=300 missing"
+    over = [f for f in frame if (fb(f)[0] + fb(f)[1]) / 2.0 > 215.0 and fb(f)[4] > 200.0]
+    assert not over, f"Main roof framing still runs over the garage wing: {len(over)}"
 
     framing = build_scene(faces, None, "exterior", {"stage": "framing", "style": "shaded", "framing": True})
     assert any(m.part == "roof_frame" for m in framing.meshes), "Framing scene has no roof framing"
