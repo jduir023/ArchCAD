@@ -150,11 +150,11 @@ def test_preset_30_bundled_and_listed(win):
     assert ("Spanish Mission Stucco Villa", "spanish-mission-villa.acad") in drawing_library.HOUSE_PRESETS
     presets = drawing_library.list_house_presets()
     names = [n for n, _p in presets]
-    assert len(presets) == 53, names
+    assert len(presets) == 54, names
     assert "Spanish Mission Stucco Villa" in names
     pairs = [(a.text(), a.data()) for a in win._house_presets_menu.actions()]
     assert ("Spanish Mission Stucco Villa", "spanish-mission-villa.acad") in pairs
-    assert len(pairs) == 53
+    assert len(pairs) == 54
 
 
 def test_preset_30_opens_unsaved_as_two_story_hip_villa(win, monkeypatch):

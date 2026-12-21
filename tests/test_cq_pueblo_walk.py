@@ -83,11 +83,11 @@ def test_preset_39_bundled_and_listed(win):
     assert ("Pueblo Revival Adobe", "pueblo-revival-adobe.acad") in drawing_library.HOUSE_PRESETS
     presets = drawing_library.list_house_presets()
     names = [n for n, _p in presets]
-    assert len(presets) == 53, names
+    assert len(presets) == 54, names
     assert "Pueblo Revival Adobe" in names
     pairs = [(a.text(), a.data()) for a in win._house_presets_menu.actions()]
     assert ("Pueblo Revival Adobe", "pueblo-revival-adobe.acad") in pairs
-    assert len(pairs) == 53
+    assert len(pairs) == 54
 
 
 def test_preset_39_opens_and_items_intact(win):
