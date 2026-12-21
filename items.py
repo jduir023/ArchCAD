@@ -581,15 +581,21 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
 def _pitch_num(raw, default=4):
     """A roof pitch in inches of rise per 12 of run. Zero means unset."""
     try:
-        n = int(round(float(raw)))
+        v = float(raw)
     except (TypeError, ValueError):
         return default
-    return n if n > 0 else default
+    if v <= 0:
+        return default
+    v = min(24.0, round(v, 2))
+    return int(round(v)) if abs(v - round(v)) < 1e-6 else v
 
 
 # ── Roof piece (axis-aligned rectangle the user drags) ───────────────────────
 
-ROOF_PIECE_STYLES = ('gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard')
+ROOF_PIECE_STYLES = (
+    'gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard',
+    'valley_triangle', 'dutch_gable',
+)
 
 
 class RoofItem(_SelectableMixin, QGraphicsRectItem):
@@ -617,6 +623,7 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         # under it in 3D.
         self.roof_style = ''
         self.dormer = False
+        self.slope_dir = 0            # 0..3 (90-deg steps for shed / valley_triangle)
         pen = QPen(QColor('#e8a040'), ROOM_BW)
         pen.setCosmetic(True)
         pen.setStyle(Qt.PenStyle.DashLine)
@@ -634,7 +641,9 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             'w':     r.width(),
             'h':     r.height(),
             'label': self.label,
-            'pitch': int(self.pitch),
+            'pitch': (int(round(float(self.pitch)))
+                      if abs(float(self.pitch) - round(float(self.pitch))) < 1e-6
+                      else round(float(self.pitch), 2)),
         }
         write_story(d, self.story)
         if self.plate_in:
@@ -651,19 +660,36 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             d['roof_style'] = str(self.roof_style)
         if getattr(self, 'dormer', False):
             d['dormer'] = True
+        sdir = int(getattr(self, 'slope_dir', 0) or 0) % 4
+        if sdir or getattr(self, 'roof_style', '') in ('shed', 'valley_triangle'):
+            d['slope_dir'] = sdir
         return d
+
+    def rotate_90(self):
+        """Rotate this roof section 90 degrees clockwise (4-way for shed /
+        valley_triangle; toggles E-W / N-S ridge for gable / gambrel / dutch_gable)."""
+        self.slope_dir = (int(getattr(self, 'slope_dir', 0) or 0) + 1) % 4
+        self.ridge = 'x' if self.ridge != 'x' else 'y'
+        self._ridge_saved = True
+        self.update()
 
     def plan_tag(self) -> str:
         """The roof tag on the plan (Barndo walk bug 7): the same pitch Properties shows,
         no pitch on a flat roof ("Flat 4/12" read as a contradiction), and a dormer says
         which dormer it builds (Gable / Shed dormer)."""
-        pitch = f'{int(round(float(self.pitch)))}/12'
+        pv = float(self.pitch)
+        pstr = f'{int(round(pv))}' if abs(pv - round(pv)) < 1e-6 else f'{pv:g}'
+        pitch = f'{pstr}/12'
         if getattr(self, 'dormer', False):
             kind = 'Shed' if str(getattr(self, 'roof_style', '') or '') == 'shed' else 'Gable'
             return f'{kind} dormer {pitch}'
         style = self.effective_style()
         if style == 'flat':
             return 'Flat'
+        if style == 'valley_triangle':
+            return f'Valley {pitch}'
+        if style == 'dutch_gable':
+            return f'Dutch Gable {pitch}'
         if style != 'gable':
             return f'{style.capitalize()} {pitch}'
         return pitch
@@ -729,68 +755,17 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         rs = str(d.get('roof_style') or '').lower()
         item.roof_style = rs if rs in ROOF_PIECE_STYLES else ''
         item.dormer = bool(d.get('dormer'))
+        try:
+            item.slope_dir = int(d.get('slope_dir', 0) or 0) % 4
+        except (TypeError, ValueError):
+            item.slope_dir = 0
         item.setPos(d['x'], d['y'])
         return item
 
     def _paint_roof_lines(self, painter, r):
-        """Cape Cod walk bug 10: the plan shows the roof's ridge, and for a hip its four
-        hips (mansard / gambrel: the break lines; shed: a heavy line on the high wall)."""
-        style = self.effective_style()
-        if getattr(self, 'dormer', False):
-            # Barndo walk bug 7: a shed dormer shows its shed line, a gable one its ridge.
-            style = 'shed' if str(getattr(self, 'roof_style', '') or '') == 'shed' else 'gable'
-        x0, y0, x1, y1 = r.left(), r.top(), r.right(), r.bottom()
-        w, h = x1 - x0, y1 - y0
-        if w < 2 or h < 2:
-            return
-        painter.save()
-        pen = QPen(QColor('#5a3a14') if PRINT_MODE else QColor('#f0b050'), 1.6)
-        pen.setCosmetic(True)
-        painter.setPen(pen)
-        along_x = (self.ridge == 'x') if style == 'gable' else (w >= h)
-        if style == 'gable':
-            if along_x:
-                painter.drawLine(QLineF(x0, (y0 + y1) / 2, x1, (y0 + y1) / 2))
-            else:
-                painter.drawLine(QLineF((x0 + x1) / 2, y0, (x0 + x1) / 2, y1))
-        elif style == 'hip':
-            if w >= h:
-                cy, a = (y0 + y1) / 2, h / 2
-                p0, p1 = QPointF(x0 + a, cy), QPointF(x1 - a, cy)
-            else:
-                cx, a = (x0 + x1) / 2, w / 2
-                p0, p1 = QPointF(cx, y0 + a), QPointF(cx, y1 - a)
-            painter.drawLine(QLineF(p0, p1))
-            near0 = (QPointF(x0, y0), QPointF(x0, y1)) if w >= h else (QPointF(x0, y0), QPointF(x1, y0))
-            near1 = (QPointF(x1, y0), QPointF(x1, y1)) if w >= h else (QPointF(x0, y1), QPointF(x1, y1))
-            for c in near0:
-                painter.drawLine(QLineF(c, p0))
-            for c in near1:
-                painter.drawLine(QLineF(c, p1))
-        elif style in ('mansard', 'gambrel'):
-            k = min(w, h) * 0.2
-            if style == 'mansard':
-                painter.drawRect(QRectF(x0 + k, y0 + k, w - 2 * k, h - 2 * k))
-                for a, b in ((QPointF(x0, y0), QPointF(x0 + k, y0 + k)),
-                             (QPointF(x1, y0), QPointF(x1 - k, y0 + k)),
-                             (QPointF(x0, y1), QPointF(x0 + k, y1 - k)),
-                             (QPointF(x1, y1), QPointF(x1 - k, y1 - k))):
-                    painter.drawLine(QLineF(a, b))
-            elif w >= h:
-                for yy in (y0 + k, (y0 + y1) / 2, y1 - k):
-                    painter.drawLine(QLineF(x0, yy, x1, yy))
-            else:
-                for xx in (x0 + k, (x0 + x1) / 2, x1 - k):
-                    painter.drawLine(QLineF(xx, y0, xx, y1))
-        elif style == 'shed':
-            pen.setWidthF(3.0)
-            painter.setPen(pen)
-            # the high wall (the slope rises across the short side, as in 3D)
-            if w <= h:
-                painter.drawLine(QLineF(x1, y0, x1, y1))
-            else:
-                painter.drawLine(QLineF(x0, y1, x1, y1))
-        painter.restore()
+        """Architectural 2D roof-plan lines for all 8 roof section presets."""
+        from roof_sections import paint_roof_section_2d
+        paint_roof_section_2d(self, painter, r, print_mode=PRINT_MODE)
 
     def peak_inches(self):
         """Ridge height. A locked peak wins. Otherwise both slopes hold the
@@ -861,7 +836,15 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             super().paint(painter, option, widget)
         r = self.rect()
         painter.save()
-        painter.setClipRect(r)
+        if self.effective_style() == 'valley_triangle':
+            from PySide6.QtGui import QPainterPath as _QPP
+            from roof_sections import valley_triangle_polygon
+            _vp = _QPP()
+            _vp.addPolygon(valley_triangle_polygon(r, getattr(self, 'slope_dir', 0)))
+            _vp.closeSubpath()
+            painter.setClipPath(_vp)
+        else:
+            painter.setClipRect(r)
         hatch = QPen(
             QColor('#5a3a14') if PRINT_MODE else QColor(232, 160, 64, 170), 0)
         hatch.setCosmetic(True)

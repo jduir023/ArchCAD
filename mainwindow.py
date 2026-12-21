@@ -1562,10 +1562,36 @@ class _PanelDock(QDockWidget):
     def __init__(self, title: str, parent, home_area):
         super().__init__(title, parent)
         self._home_area = home_area
+        self._docked_max_w = None
         self.setFeatures(
             QDockWidget.DockWidgetFeature.DockWidgetMovable |
             QDockWidget.DockWidgetFeature.DockWidgetFloatable)
         self.setTitleBarWidget(_DockChrome(self, title))
+        self.topLevelChanged.connect(self._on_panel_float_changed)
+
+    def _on_panel_float_changed(self, floating: bool):
+        if floating:
+            if self._docked_max_w is None and self.maximumWidth() < 16777215:
+                self._docked_max_w = self.maximumWidth()
+            self.setMaximumWidth(16777215)
+        elif self._docked_max_w is not None:
+            self.setMaximumWidth(self._docked_max_w)
+
+    def undock(self):
+        if not self.isFloating():
+            chrome = self.titleBarWidget()
+            if chrome is not None and hasattr(chrome, '_toggle'):
+                chrome._toggle()
+            else:
+                self.setFloating(True)
+
+    def redock(self):
+        if self.isFloating():
+            chrome = self.titleBarWidget()
+            if chrome is not None and hasattr(chrome, '_toggle'):
+                chrome._toggle()
+            else:
+                self.setFloating(False)
 
     def closeEvent(self, event):
         # Native close (Alt+F4 on the floating window, etc.) snaps back.
@@ -2404,6 +2430,11 @@ class MainWindow(QMainWindow):
             'Show clear-inside area and side lengths of rooms closed by walls.')
         self._act_room_dims.toggled.connect(self._canvas.set_show_room_dims)
         vm.addAction(self._act_room_dims)
+        self._act_elements_float = QAction('Undock / Redock &Elements Panel', self)
+        self._act_elements_float.setToolTip(
+            'Float the left Elements & Roof Sections panel into its own window, or dock it back.')
+        self._act_elements_float.triggered.connect(self._toggle_elements_dock_float)
+        vm.addAction(self._act_elements_float)
         vm.addSeparator()
         a3d = QAction('🧊  &3D View…', self)
         # Lake house walk findability 3: ZoomIt takes Ctrl+3 on the owner's PC, so F3 is
@@ -2995,13 +3026,63 @@ class MainWindow(QMainWindow):
         grid.setColumnStretch(1, 1)
 
         self.setCentralWidget(container)
+        self._build_roof_pitch_overlay()
+
+    def _build_roof_pitch_overlay(self):
+        """Compact on-drawing pitch & rotate bar anchored near a selected RoofItem."""
+        ov = QFrame(self._canvas.viewport())
+        ov.setObjectName('roof_pitch_overlay')
+        ov.setStyleSheet(
+            'QFrame#roof_pitch_overlay { background: rgba(20, 20, 24, 235); '
+            'border: 1px solid #c85a14; border-radius: 4px; }'
+            'QLabel { color: #f0b050; font-size: 8pt; font-weight: bold; background: transparent; }'
+            'QDoubleSpinBox { background: #111; color: #fff; border: 1px solid #555; '
+            'border-radius: 3px; padding: 1px 4px; font-size: 8.5pt; }'
+            'QPushButton { background: #262626; color: #eee; border: 1px solid #555; '
+            'border-radius: 3px; padding: 2px 6px; font-size: 8pt; }'
+            'QPushButton:hover { background: #3a2414; border-color: #c85a14; }'
+        )
+        hl = QHBoxLayout(ov)
+        hl.setContentsMargins(6, 3, 6, 3)
+        hl.setSpacing(5)
+        self._roof_overlay_lbl = QLabel('Roof:')
+        self._roof_overlay_pitch = QDoubleSpinBox()
+        self._roof_overlay_pitch.setRange(0.0, 24.0)
+        self._roof_overlay_pitch.setDecimals(1)
+        self._roof_overlay_pitch.setSingleStep(0.5)
+        self._roof_overlay_pitch.setSuffix('/12')
+        self._roof_overlay_pitch.setFixedWidth(74)
+        self._roof_overlay_pitch.setToolTip(
+            'Adjust roof section pitch directly on the drawing (synced with Properties).')
+        self._roof_overlay_pitch.valueChanged.connect(self._on_overlay_roof_pitch_changed)
+        self._roof_overlay_rot = QPushButton('↻ 90°')
+        self._roof_overlay_rot.setToolTip('Rotate roof section 90° (shortcut: R)')
+        self._roof_overlay_rot.clicked.connect(self._rotate_selected_roof_section)
+        hl.addWidget(self._roof_overlay_lbl)
+        hl.addWidget(self._roof_overlay_pitch)
+        hl.addWidget(self._roof_overlay_rot)
+        ov.adjustSize()
+        ov.setVisible(False)
+        self._roof_pitch_overlay = ov
+
+    def _toggle_elements_dock_float(self):
+        dock = getattr(self, '_elements_dock', None)
+        if dock is None:
+            return
+        if dock.isFloating():
+            dock.redock()
+        else:
+            dock.undock()
 
     # ── Left presets dock ─────────────────────────────────────────────────────
 
     def _build_presets_dock(self):
         dock = _PanelDock('Elements', self, Qt.DockWidgetArea.LeftDockWidgetArea)
+        dock.setObjectName('elements_dock')
         dock.setMinimumWidth(185)
         dock.setMaximumWidth(240)
+        dock._docked_max_w = 240
+        self._elements_dock = dock
 
         _CMB_CSS = """
             QComboBox {
@@ -3066,6 +3147,57 @@ class MainWindow(QMainWindow):
         size_col.addWidget(self._el_size_combo)
         self._el_size_host.setVisible(False)
         vl.addWidget(self._el_size_host)
+
+        # ── Roof Sections (Preset Shapes + Optional Snap Toggle) ─────────────
+        from roof_sections import ROOF_SECTION_PRESETS
+        sep_rf = QFrame()
+        sep_rf.setStyleSheet('background: #222; min-height: 2px; max-height: 2px;'
+                             ' margin: 4px 0px 2px 0px;')
+        vl.addWidget(sep_rf)
+
+        hdr_rf = QLabel('  Roof Sections')
+        hdr_rf.setStyleSheet(
+            'color: #f0b050; font-size: 9pt; font-weight: bold;'
+            ' font-family: "Segoe UI"; padding: 4px 6px 2px 6px;'
+            ' background: transparent;'
+        )
+        vl.addWidget(hdr_rf)
+
+        _RF_BTN_CSS = """
+            QPushButton {
+                background: #141414; color: #e6e6e6;
+                border: 1px solid #333; border-radius: 3px;
+                padding: 5px 4px; font-size: 8pt; text-align: center;
+            }
+            QPushButton:hover   { background: #222; border-color: #c85a14; }
+            QPushButton:pressed { background: #111; }
+            QPushButton:checked { background: #2a1a0e; border-color: #c85a14;
+                                  color: #ffd27d; font-weight: bold; }
+        """
+        rf_grid = QGridLayout()
+        rf_grid.setSpacing(4)
+        rf_grid.setContentsMargins(0, 2, 0, 2)
+        self._roof_section_btns: dict[str, QPushButton] = {}
+        for idx_p, preset in enumerate(ROOF_SECTION_PRESETS):
+            btn = QPushButton(preset['short'])
+            btn.setCheckable(True)
+            btn.setToolTip(preset['tooltip'])
+            btn.setStyleSheet(_RF_BTN_CSS)
+            key_p = preset['key']
+            btn.clicked.connect(lambda _chk=False, k=key_p: self._activate_roof_section_preset(k))
+            rf_grid.addWidget(btn, idx_p // 2, idx_p % 2)
+            self._roof_section_btns[key_p] = btn
+        vl.addLayout(rf_grid)
+
+        self._chk_roof_snap = QCheckBox('Snap roof sections')
+        self._chk_roof_snap.setChecked(True)
+        self._chk_roof_snap.setToolTip(
+            'When ON, roof section edges & corners snap to walls, room edges, '
+            'and neighboring roof sections. Turn OFF to place and resize freely.')
+        self._chk_roof_snap.setStyleSheet(
+            'QCheckBox { color: #ccc; font-size: 8pt; padding: 3px 2px; background: transparent; }')
+        self._chk_roof_snap.toggled.connect(self._on_roof_snap_toggled)
+        vl.addWidget(self._chk_roof_snap)
 
         # ── Fixture / Symbol Library ──────────────────────────────────────────
         sep = QFrame()
@@ -3452,6 +3584,19 @@ class MainWindow(QMainWindow):
         self._prop_pitch.setToolTip(
             'Same as building follows the pitch on the estimator.')
         pifm.addRow('Pitch:', self._prop_pitch)
+        self._prop_roof_pitch_spin = QDoubleSpinBox()
+        self._prop_roof_pitch_spin.setRange(0.0, 24.0)
+        self._prop_roof_pitch_spin.setDecimals(1)
+        self._prop_roof_pitch_spin.setSingleStep(0.5)
+        self._prop_roof_pitch_spin.setSuffix('/12')
+        self._prop_roof_pitch_spin.setFixedWidth(148)
+        self._prop_roof_pitch_spin.setToolTip(
+            'Exact pitch for the selected roof section (0-24/12). Synced with on-drawing input.')
+        self._prop_roof_pitch_spin.valueChanged.connect(self._on_prop_roof_pitch_spin_changed)
+        self._prop_roof_pitch_spin_lbl = QLabel('Exact pitch:')
+        pifm.addRow(self._prop_roof_pitch_spin_lbl, self._prop_roof_pitch_spin)
+        self._prop_roof_pitch_spin.setVisible(False)
+        self._prop_roof_pitch_spin_lbl.setVisible(False)
         # Tudor walk gap: a room's own ridge direction (a cross gable from the Room tool).
         self._prop_room_ridge = QComboBox()
         self._prop_room_ridge.setFixedWidth(148)
@@ -3629,6 +3774,8 @@ class MainWindow(QMainWindow):
         self._prop_roof_style.addItem('Same as building', '')
         for _k, _l in ROOF_STYLE_CHOICES:
             self._prop_roof_style.addItem(_l.split(' (')[0], _k)
+        self._prop_roof_style.addItem('Valley Triangle', 'valley_triangle')
+        self._prop_roof_style.addItem('Dutch Gable', 'dutch_gable')
         self._prop_roof_style.setToolTip(
             'Roof style of this piece. Same as building follows the Building '
             'properties / House toolbar Roof style.')
@@ -3641,6 +3788,17 @@ class MainWindow(QMainWindow):
         rform.addRow('Ridge:', self._prop_ridge)
         rform.addRow('Ridge at:', self._prop_ridge_at)
         rform.addRow('Overhang:', self._prop_overhang)
+        _rf_act_row = QHBoxLayout()
+        _rf_act_row.setSpacing(4)
+        self._prop_roof_rotate_btn = QPushButton('↻ Rotate 90°')
+        self._prop_roof_rotate_btn.setToolTip('Rotate roof section 90° (shortcut: R)')
+        self._prop_roof_rotate_btn.clicked.connect(self._rotate_selected_roof_section)
+        self._prop_roof_delete_btn = QPushButton('Delete')
+        self._prop_roof_delete_btn.setToolTip('Delete selected roof section (shortcut: Del)')
+        self._prop_roof_delete_btn.clicked.connect(self._canvas.delete_selected)
+        _rf_act_row.addWidget(self._prop_roof_rotate_btn)
+        _rf_act_row.addWidget(self._prop_roof_delete_btn)
+        rform.addRow('', _rf_act_row)
         evl.addWidget(self._prop_ridge_row)
         pvl.addWidget(self._prop_elev_frame)
 
@@ -11628,6 +11786,8 @@ class MainWindow(QMainWindow):
                     label = f'{int(round(float(rp)))}/12' if rp else 'Same as building'
                     idx = self._prop_pitch.findText(label)
                     self._prop_pitch.setCurrentIndex(idx if idx >= 0 else 0)
+                    self._prop_roof_pitch_spin.setVisible(False)
+                    self._prop_roof_pitch_spin_lbl.setVisible(False)
                     self._prop_pitch_frame.setVisible(True)
                     self._fill_prop_ridge(item)
                     vis, ceil_val = room_ceiling_combo_state(item)
@@ -11645,9 +11805,15 @@ class MainWindow(QMainWindow):
                     label = f'{int(round(float(item.pitch)))}/12'
                     idx = self._prop_pitch.findText(label)
                     self._prop_pitch.setCurrentIndex(idx if idx >= 0 else 1)
+                    is_flat = (not getattr(item, 'dormer', False)
+                               and item.effective_style() == 'flat')
+                    self._prop_roof_pitch_spin.blockSignals(True)
+                    self._prop_roof_pitch_spin.setValue(float(item.pitch))
+                    self._prop_roof_pitch_spin.blockSignals(False)
+                    self._prop_roof_pitch_spin.setVisible(not is_flat)
+                    self._prop_roof_pitch_spin_lbl.setVisible(not is_flat)
                     self._prop_pitch_frame.setVisible(True)
-                    self._show_flat_pitch(not getattr(item, 'dormer', False)
-                                          and item.effective_style() == 'flat')
+                    self._show_flat_pitch(is_flat)
                     self._prop_ceiling_lbl.setVisible(False)
                     self._prop_ceiling.setVisible(False)
                     self._fill_prop_ridge(item)              # hidden on a drawn roof
@@ -11793,6 +11959,7 @@ class MainWindow(QMainWindow):
             self._props_updating = False
             if hasattr(self, '_est_mark_selected_rooms'):
                 self._est_mark_selected_rooms(items)
+            self._sync_roof_pitch_overlay()
 
     # ── Premier Plan Studio port: Properties frames ──────────────────────────
 
@@ -12522,8 +12689,14 @@ class MainWindow(QMainWindow):
             self._props_updating = True
             try:
                 self._prop_pitch.setCurrentIndex(idx if idx >= 0 else 0)
+                if roof and hasattr(self, '_prop_roof_pitch_spin'):
+                    self._prop_roof_pitch_spin.blockSignals(True)
+                    self._prop_roof_pitch_spin.setValue(float(it.pitch))
+                    self._prop_roof_pitch_spin.blockSignals(False)
             finally:
                 self._props_updating = False
+            if roof:
+                self._sync_roof_pitch_overlay()
 
         def _a(it=item, v=new):
             _write(it, v)
@@ -12533,6 +12706,120 @@ class MainWindow(QMainWindow):
 
         _a()
         self._canvas._undo_stack.push(_PropCmd('Roof pitch', _a, _r))
+
+    def _activate_roof_section_preset(self, key: str):
+        """Activate TOOL_ROOF for one of the 8 left-panel Roof Section presets."""
+        from roof_sections import preset_by_key
+        preset = preset_by_key(key)
+        for k, btn in getattr(self, '_roof_section_btns', {}).items():
+            btn.blockSignals(True)
+            btn.setChecked(k == preset['key'])
+            btn.blockSignals(False)
+        self._canvas._roof_style = preset['key']
+        self._canvas._roof_dormer = False
+        self._canvas._roof_pitch = preset['default_pitch']
+        self._set_tool(TOOL_ROOF)
+
+    def _on_roof_snap_toggled(self, checked: bool):
+        self._canvas.roof_snap_enabled = bool(checked)
+
+    def _rotate_selected_roof_section(self):
+        self._canvas._rotate_selection(90.0)
+        self._sync_roof_pitch_overlay()
+        self._refresh_3d_if_open()
+
+    def _refresh_3d_if_open(self):
+        """Trigger live 3D refresh if a 3D viewer window is currently open."""
+        try:
+            v = getattr(self, '_viewer3d', None)
+            if v is not None and v.isVisible():
+                self._tb_refresh_3d()
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._refresh_3d_if_open')
+
+    def _apply_roof_pitch_value(self, value: float):
+        """Apply a pitch value (0..24) to the selected RoofItem and keep both
+        Properties panel and on-drawing pitch overlay strictly synchronized."""
+        if self._props_updating:
+            return
+        from items import RoofItem
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], RoofItem):
+            return
+        item = items[0]
+        v = max(0.0, min(24.0, round(float(value), 2)))
+        new_p = int(round(v)) if abs(v - round(v)) < 1e-6 else v
+        old_p = item.pitch
+        if abs(float(old_p) - float(new_p)) < 1e-6:
+            return
+
+        def _write(it, pv):
+            it.pitch = pv
+            it.update()
+            self._props_updating = True
+            try:
+                if hasattr(self, '_prop_roof_pitch_spin'):
+                    self._prop_roof_pitch_spin.blockSignals(True)
+                    self._prop_roof_pitch_spin.setValue(float(pv))
+                    self._prop_roof_pitch_spin.blockSignals(False)
+                if hasattr(self, '_roof_overlay_pitch'):
+                    self._roof_overlay_pitch.blockSignals(True)
+                    self._roof_overlay_pitch.setValue(float(pv))
+                    self._roof_overlay_pitch.blockSignals(False)
+                label = f'{int(round(float(pv)))}/12'
+                idx = self._prop_pitch.findText(label)
+                if idx >= 0:
+                    self._prop_pitch.setCurrentIndex(idx)
+            finally:
+                self._props_updating = False
+            self._sync_roof_pitch_overlay()
+            self._refresh_3d_if_open()
+
+        def _a(it=item, pv=new_p):
+            _write(it, pv)
+
+        def _r(it=item, pv=old_p):
+            _write(it, pv)
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Roof pitch', _a, _r))
+
+    def _on_prop_roof_pitch_spin_changed(self, value: float):
+        self._apply_roof_pitch_value(value)
+
+    def _on_overlay_roof_pitch_changed(self, value: float):
+        self._apply_roof_pitch_value(value)
+
+    def _sync_roof_pitch_overlay(self):
+        """Show and anchor the on-drawing pitch bar when a single RoofItem is selected."""
+        ov = getattr(self, '_roof_pitch_overlay', None)
+        if ov is None:
+            return
+        from items import RoofItem
+        from roof_sections import section_display_name
+        sel = self._canvas.scene().selectedItems()
+        if len(sel) != 1 or not isinstance(sel[0], RoofItem):
+            ov.setVisible(False)
+            return
+        item = sel[0]
+        is_flat = (not getattr(item, 'dormer', False) and item.effective_style() == 'flat')
+        self._roof_overlay_lbl.setText(section_display_name(item.effective_style()))
+        self._roof_overlay_pitch.setVisible(not is_flat)
+        if not is_flat:
+            self._roof_overlay_pitch.blockSignals(True)
+            self._roof_overlay_pitch.setValue(float(item.pitch))
+            self._roof_overlay_pitch.blockSignals(False)
+        ov.adjustSize()
+        # Anchor near the top-center of the selected roof section in viewport coords
+        r = item.rect()
+        sc_pt = item.mapToScene(QPointF(r.center().x(), r.top()))
+        vp_pt = self._canvas.mapFromScene(sc_pt)
+        vp = self._canvas.viewport()
+        x = max(6, min(vp.width() - ov.width() - 6, vp_pt.x() - ov.width() // 2))
+        y = max(6, min(vp.height() - ov.height() - 6, vp_pt.y() - ov.height() - 8))
+        ov.move(x, y)
+        ov.setVisible(True)
+        ov.raise_()
         self._sync_open_3d(reset=False)
 
     def _fill_prop_ridge(self, item):
@@ -14034,6 +14321,11 @@ class MainWindow(QMainWindow):
             self._preset_btn_sel.setChecked(tool == TOOL_SELECT)
         if hasattr(self, '_preset_btn_pan'):
             self._preset_btn_pan.setChecked(tool == TOOL_PAN)
+        if tool != TOOL_ROOF and hasattr(self, '_roof_section_btns'):
+            for _b in self._roof_section_btns.values():
+                _b.blockSignals(True)
+                _b.setChecked(False)
+                _b.blockSignals(False)
         # Deselect fixture tiles when switching to any non-fixture tool
         if tool != TOOL_FIXTURE and hasattr(self, '_fixture_panel'):
             self._fixture_panel.deselect_all()

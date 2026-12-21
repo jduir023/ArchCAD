@@ -5210,11 +5210,15 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1, rec=N
 _SHAPE_ROOF_STYLES = ('shed', 'flat', 'gambrel', 'mansard', 'aframe')
 
 
+_EXTRA_PIECE_STYLES = ('valley_triangle', 'dutch_gable')
+_ALL_PIECE_STYLES = ROOF_STYLES + _EXTRA_PIECE_STYLES
+
+
 def _roof_piece_style(d, building_style='gable'):
     """Cape Cod walk bug 10: a drawn roof piece's own style (Roof properties / Roof
     style menu), else the building's roof style, else gable."""
     s = str((d or {}).get('roof_style') or '').strip().lower()
-    if s in ROOF_STYLES:
+    if s in _ALL_PIECE_STYLES:
         return s
     b = str(building_style or '').strip().lower()
     return b if b in ROOF_STYLES else 'gable'
@@ -5278,6 +5282,10 @@ def _mixed_style_roof_faces(items, wall_h, roof_pitch, eave_default, building_st
                                                n_stories, pieces=[d]) or [])
     if gables:
         out.extend(_elev_roof_faces(gables, wall_h, roof_pitch, eave_default, n_stories) or [])
+    roof_pcs = [d for d in (items or ()) if d.get('type') == 'roof']
+    if len(roof_pcs) >= 2 and out:
+        from roof_sections import close_roof_section_joints
+        out = close_roof_section_joints(out, roof_pcs, wall_h, roof_pitch, eave_default)
     return out
 
 
@@ -5575,7 +5583,27 @@ def _drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_default, style, n_st
         # H-plan walk: a wing piece's gambrel runs its ridge the way the wing's does (the
         # duplex's rear unit was a gambrel across its 12 ft depth with its end wall
         # standing in the courtyard), so the wings can tie into it in valleys.
-        ridge = d.get('ridge') if d.get('_wing') and d.get('ridge') in ('x', 'y') else None
+        if st == 'valley_triangle':
+            from roof_sections import build_valley_triangle_faces
+            out.extend(build_valley_triangle_faces(
+                x, y, x + w, y + h, plate, pitch, eave, story + 1,
+                slope_dir=int(d.get('slope_dir', 0) or 0)))
+            continue
+        if st == 'dutch_gable':
+            from roof_sections import build_dutch_gable_faces
+            out.extend(build_dutch_gable_faces(
+                x, y, x + w, y + h, plate, pitch, eave, story + 1,
+                ridge=('x' if d.get('ridge') == 'x' else 'y')))
+            continue
+        if st == 'shed' and 'slope_dir' in d:
+            from roof_sections import build_shed_4way_faces
+            out.extend(build_shed_4way_faces(
+                x, y, x + w, y + h, plate, pitch, eave, story + 1,
+                slope_dir=int(d.get('slope_dir', 0) or 0)))
+            continue
+        ridge = (d.get('ridge')
+                 if (d.get('_wing') or st == 'gambrel') and d.get('ridge') in ('x', 'y')
+                 else None)
         # Dutch Colonial owner catch: a gambrel wing end tied into another roof gets no
         # rake overhang / fly rafter (it would poke past the partner ridge).
         rakes = tuple(d.get('_gambrel_rakes', (True, True)))
@@ -14041,7 +14069,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         # ridge used to force every piece to gable). roof_style='hip' alone keeps the
         # takeoff's framing of drawn pieces.
         _pcs = [d for d in items if d.get('type') == 'roof']
-        if _pcs and any(str(d.get('roof_style') or '') in ROOF_STYLES for d in _pcs):
+        if _pcs and any(str(d.get('roof_style') or '') in _ALL_PIECE_STYLES for d in _pcs):
             _mx = _mixed_style_roof_faces(items, wall_h, roof_pitch, eave_in, roof_style,
                                           n_stories)
             if any(f.get('m') == 'roof' for f in _mx):
@@ -14167,6 +14195,16 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         # is framed from its own planes.
         style = roof_style if roof_style in ROOF_STYLES else 'gable'
         if structure != 'pole':
+            _ext_sec_pcs = [
+                d for d in items
+                if d.get('type') == 'roof' and (
+                    str(d.get('roof_style') or '') in _EXTRA_PIECE_STYLES
+                    or (str(d.get('roof_style') or '') == 'shed' and 'slope_dir' in d)
+                )
+            ]
+            if _ext_sec_pcs:
+                from roof_sections import build_section_framing
+                build_section_framing(faces, _ext_sec_pcs, wall_h, roof_pitch, eave_in)
             if piece_lay:
                 n0 = len(faces)
                 _build_piece_stick_frame(faces, piece_lay)

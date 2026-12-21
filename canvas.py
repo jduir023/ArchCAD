@@ -727,6 +727,8 @@ class CADCanvas(QGraphicsView):
         self._grow_pending    = False     # scene-rect grow queued (CP-UI-027)
         self._plan_floor      = None      # None = all floors; else 0/1/2
         self._roof_dormer     = False     # Cape Cod walk want 5: Roof tool draws dormers
+        self._roof_style      = ''        # active roof section preset key ('' = building default)
+        self.roof_snap_enabled = True     # optional snap-to toggle for roof sections
         self._ghost_below     = True      # one floor shown: the floor below shows faded
         self._project_foundation = None   # 3D foundation key saved in the .acad
         self._auto_posts = None           # Tools > Auto-fill Posts settings saved in the .acad
@@ -1549,9 +1551,19 @@ class CADCanvas(QGraphicsView):
             return
 
         if event.button() == Qt.MouseButton.LeftButton:
-            pt = self._snap_pt(self.mapToScene(event.position().toPoint()))
-            if self._tool == TOOL_WALL:
-                pt = self._wall_snap_pt(self.mapToScene(event.position().toPoint()), pt)
+            raw_pt = self.mapToScene(event.position().toPoint())
+            if self._tool == TOOL_ROOF:
+                if getattr(self, 'roof_snap_enabled', True):
+                    from roof_sections import snap_roof_point
+                    pt = snap_roof_point(
+                        raw_pt, self.scene(),
+                        grid_step=(self._snap if getattr(self, '_snap_on', True) else None))
+                else:
+                    pt = raw_pt
+            else:
+                pt = self._snap_pt(raw_pt)
+                if self._tool == TOOL_WALL:
+                    pt = self._wall_snap_pt(raw_pt, pt)
             self._drawing    = True
             self._draw_start = pt
 
@@ -1572,6 +1584,8 @@ class CADCanvas(QGraphicsView):
 
             elif self._tool == TOOL_ROOF:
                 self._preview = RoofItem(0, 0, self._roof_pitch)
+                if getattr(self, '_roof_style', ''):
+                    self._preview.roof_style = str(self._roof_style)
                 if getattr(self, '_roof_dormer', False):
                     self._preview.dormer = True
                 self._apply_draw_elev(self._preview)
@@ -1743,10 +1757,20 @@ class CADCanvas(QGraphicsView):
         if self._drawing and self._preview:
             s = self._draw_start
             if self._tool in (TOOL_ROOM, TOOL_ROOF, TOOL_DECK):
-                x = min(s.x(), pt.x())
-                y = min(s.y(), pt.y())
-                w = abs(pt.x() - s.x())
-                h = abs(pt.y() - s.y())
+                cur_pt = pt
+                if self._tool == TOOL_ROOF:
+                    raw_m = self.mapToScene(event.position().toPoint())
+                    if getattr(self, 'roof_snap_enabled', True):
+                        from roof_sections import snap_roof_point
+                        cur_pt = snap_roof_point(
+                            raw_m, self.scene(), exclude=self._preview,
+                            grid_step=(self._snap if getattr(self, '_snap_on', True) else None))
+                    else:
+                        cur_pt = raw_m
+                x = min(s.x(), cur_pt.x())
+                y = min(s.y(), cur_pt.y())
+                w = abs(cur_pt.x() - s.x())
+                h = abs(cur_pt.y() - s.y())
                 self._preview.setPos(x, y)
                 self._preview.setRect(0, 0, w, h)
                 if self._tool == TOOL_ROOF:
@@ -1987,7 +2011,10 @@ class CADCanvas(QGraphicsView):
             if self._preview:
                 if self._tool in (TOOL_ROOM, TOOL_ROOF, TOOL_DECK):
                     r    = self._preview.rect()
-                    keep = r.width() >= self._snap and r.height() >= self._snap
+                    min_sz = (1.0 if (self._tool == TOOL_ROOF
+                                      and not getattr(self, 'roof_snap_enabled', True))
+                              else self._snap)
+                    keep = r.width() >= min_sz and r.height() >= min_sz
                 elif self._tool == TOOL_WALL:
                     keep = self._preview.line().length() >= self._snap
 
@@ -2355,6 +2382,16 @@ class CADCanvas(QGraphicsView):
                 return True
         return super().event(event)
 
+    def rotate_selected_roofs(self) -> int:
+        """Rotate selected RoofItem(s) 90 degrees clockwise."""
+        roofs = [it for it in self.scene().selectedItems() if isinstance(it, RoofItem)]
+        if not roofs:
+            return 0
+        for it in roofs:
+            it.rotate_90()
+        self.selection_changed.emit(self.scene().selectedItems())
+        return len(roofs)
+
     def keyPressEvent(self, event):
         k    = event.key()
         mods = event.modifiers()
@@ -2480,13 +2517,31 @@ class CADCanvas(QGraphicsView):
         from items    import DoorItem, WindowItem, CasedOpeningItem
         from fixtures import FixtureItem
         sel = [i for i in self.scene().selectedItems()
-               if isinstance(i, (DoorItem, WindowItem, FixtureItem, CasedOpeningItem))]
+               if isinstance(i, (DoorItem, WindowItem, FixtureItem, CasedOpeningItem, RoofItem))]
         sel = self._skip_locked(sel, 'rotated')
         if not sel:
             return
         cmds = []          # (label, apply, revert)
         notes = []         # shown once each, after the stack settles
         for item in sel:
+            if isinstance(item, RoofItem):
+                old_dir = int(getattr(item, 'slope_dir', 0) or 0) % 4
+                old_ridge = item.ridge
+                step = -1 if delta < 0 else 1
+                new_dir = (old_dir + step) % 4
+                new_ridge = 'x' if old_ridge != 'x' else 'y'
+                def _apply_rf(it=item, sd=new_dir, rg=new_ridge):
+                    it.slope_dir = sd
+                    it.ridge = rg
+                    it._ridge_saved = True
+                    it.update()
+                def _revert_rf(it=item, sd=old_dir, rg=old_ridge):
+                    it.slope_dir = sd
+                    it.ridge = rg
+                    it._ridge_saved = True
+                    it.update()
+                cmds.append(('Rotate roof section 90°', _apply_rf, _revert_rf))
+                continue
             # A hosted door stays on the wall: R flips the swing hand,
             # Shift+R flips which side of the wall it opens to.
             if isinstance(item, DoorItem) and item.wall_id:

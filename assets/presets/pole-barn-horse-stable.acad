@@ -1,0 +1,253 @@
+{
+  "version": 3,
+  "schema": "denncad-v3-hosted-openings",
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "b4314c0b-4470-4964-adbf-fed01c97bbda",
+      "x": -132.0,
+      "y": -156.0,
+      "w": 264.0,
+      "h": 276.0,
+      "label": "",
+      "roof_pitch": 4,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "e23065dc-aa73-4f0c-a869-241eda05ce4a",
+      "x": 132.0,
+      "y": -156.0,
+      "w": 120.0,
+      "h": 144.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "36da3c56-e550-4ae4-9b8e-746bf16e8960",
+      "x": 132.0,
+      "y": -12.0,
+      "w": 120.0,
+      "h": 204.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "51c8340b-f9e4-4092-8b9e-b07af6648c3f",
+      "x": -96.0,
+      "y": 120.0,
+      "w": 228.0,
+      "h": 72.0,
+      "label": "",
+      "deck_height_in": 36.0,
+      "kind": "Deck",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "e17ef54f-9920-41da-bb67-b14ad9475a72",
+      "x": -228.0,
+      "y": -132.0,
+      "w": 96.0,
+      "h": 228.0,
+      "label": "",
+      "deck_height_in": 36.0,
+      "kind": "Porch",
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "bd0b0c8a-9571-4d71-b1ec-7078c297b348",
+      "fixture_type": "d_double_48",
+      "x": 0.0,
+      "y": -156.0,
+      "w": 48.0,
+      "h": 24.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "e3994587-0d2d-4dcc-9247-d824b1037a9e",
+      "fixture_type": "d_double_48",
+      "x": 0.0,
+      "y": 120.0,
+      "w": 48.0,
+      "h": 24.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "0c7be6ba-17f5-40ca-93f3-24789c3ef601",
+      "fixture_type": "d_single_24",
+      "x": 192.0,
+      "y": -156.0,
+      "w": 24.0,
+      "h": 24.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "a8596208-caac-48d5-b004-e0272a76cbc6",
+      "fixture_type": "d_single_24",
+      "x": -132.0,
+      "y": -12.0,
+      "w": 24.0,
+      "h": 24.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "e283e830-a11d-4424-a8d6-207b36e4e87d",
+      "fixture_type": "d_single_24",
+      "x": 132.0,
+      "y": -84.0,
+      "w": 24.0,
+      "h": 24.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "aa006e45-3bbc-4436-b598-b04588f85339",
+      "fixture_type": "d_single_24",
+      "x": 132.0,
+      "y": 48.0,
+      "w": 24.0,
+      "h": 24.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "72a69cf1-a817-4b7c-b68c-34f47f755629",
+      "fixture_type": "w_dh_24",
+      "x": -84.0,
+      "y": -156.0,
+      "w": 24.0,
+      "h": 6.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "3480fbf7-4c98-4ffb-89bf-27fee43cfdb6",
+      "fixture_type": "w_dh_24",
+      "x": 84.0,
+      "y": -156.0,
+      "w": 24.0,
+      "h": 6.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "f04058fc-94ac-4a82-ab18-dc23dc38c96e",
+      "fixture_type": "w_dh_24",
+      "x": -72.0,
+      "y": 120.0,
+      "w": 24.0,
+      "h": 6.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "4ef8a196-5972-4692-9dc9-db9d540e588a",
+      "fixture_type": "w_dh_24",
+      "x": 192.0,
+      "y": 192.0,
+      "w": 24.0,
+      "h": 6.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "1d0fdee7-8a4b-44a0-8b33-299d318acb83",
+      "fixture_type": "w_dh_24",
+      "x": 237.0,
+      "y": -82.0,
+      "w": 24.0,
+      "h": 2.0,
+      "rotation": 90.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "988ab412-fd77-4f09-aceb-59e4978eb7dc",
+      "fixture_type": "w_dh_24",
+      "x": 237.0,
+      "y": 84.0,
+      "w": 24.0,
+      "h": 6.0,
+      "rotation": 90.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "7fd31149-6402-4099-a1ac-784f157d4281",
+      "fixture_type": "w_dh_24",
+      "x": -132.0,
+      "y": -84.0,
+      "w": 24.0,
+      "h": 6.0,
+      "rotation": 90.0,
+      "layer_idx": 0
+    }
+  ],
+  "estimator": {
+    "concrete_supply": "auto",
+    "truss_source": "bought",
+    "wind_speed_mph": 115,
+    "wind_exposure": "B",
+    "ground_snow_psf": 30,
+    "prefer_2ply_beams": false,
+    "lumber_species": "SP",
+    "roof_framing": "truss",
+    "stick_roof_style": "gable",
+    "rafter_overhang_ft": 1.5,
+    "include_roof": true,
+    "include_siding": true,
+    "foundation_label": "Footer & CMU Block",
+    "pb_band_size": "",
+    "pb_hole_dia_in": 0.0,
+    "pb_bags_per_hole": 0.0,
+    "building_type": "pole_barn",
+    "building_type_label": "Barn (Pole Barn)",
+    "ceiling_ht_ft": 8.0,
+    "pb_col_height_ft": 12.0,
+    "pb_roof_color": "#535654",
+    "pb_wall_color": "#c5bda0",
+    "pb_trim_color": "#292d2d",
+    "pb_wainscot": false,
+    "pb_wainscot_height_ft": 3.0,
+    "pb_wainscot_color": "#535654",
+    "deck_cover": {
+      "style": "awning",
+      "roofing": "metal",
+      "pitch": 2.0
+    },
+    "siding_3d": {
+      "viewer": "ribbed_metal",
+      "over": "vinyl_lap4"
+    },
+    "roof_material": "ribbed_metal",
+    "roof_pitch": 6
+  }
+}

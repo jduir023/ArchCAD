@@ -115,6 +115,26 @@ class RectAdapter(_Adapter):
         x0, y0, x1, y1 = 0.0, 0.0, w, h
         fx = {0: 0, 6: 0, 7: 0, 2: 1, 3: 1, 4: 1}.get(idx)      # 0 = left edge moves, 1 = right
         fy = {0: 0, 1: 0, 2: 0, 4: 1, 5: 1, 6: 1}.get(idx)
+        if self.kind == 'roof' and canvas is not None:
+            if getattr(canvas, 'roof_snap_enabled', True) and not fine:
+                from roof_sections import snap_roof_point
+                sc_pt = self.item.mapToScene(local_pt)
+                sn_sc = snap_roof_point(
+                    sc_pt, canvas.scene(), exclude=self.item,
+                    grid_step=(getattr(canvas, '_snap', None)
+                               if getattr(canvas, '_snap_on', True) else None))
+                local_pt = self.item.mapFromScene(sn_sc)
+            # Either roof-snapped to exact target or snap OFF (free resize): do not re-grid-snap
+            if fx == 0:
+                x0 = x1 - _clamp(x1 - local_pt.x(), self.lo, self.hi)
+            elif fx == 1:
+                x1 = x0 + _clamp(local_pt.x() - x0, self.lo, self.hi)
+            if fy == 0:
+                y0 = y1 - _clamp(y1 - local_pt.y(), self.lo, self.hi)
+            elif fy == 1:
+                y1 = y0 + _clamp(local_pt.y() - y0, self.lo, self.hi)
+            self.set_local_rect(x0, y0, x1, y1)
+            return
         if fx == 0:
             x0 = x1 - _clamp(_snap(x1 - local_pt.x(), canvas, fine), self.lo, self.hi)
         elif fx == 1:
