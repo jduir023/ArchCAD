@@ -88,7 +88,7 @@ def test_preset_44_bundled_and_listed():
     assert len(data.get("items") or []) == 27
     presets = list_house_presets()
     names = [Path(fn).name for _label, fn in presets]
-    assert len(presets) == 45, names
+    assert len(presets) == 46, names
     assert ("Italianate Villa", PRESET_NAME) in [
         (label, Path(fn).name) for label, fn in presets]
     assert house_preset_path(PRESET_NAME).resolve() == PRESET_PATH.resolve()
@@ -214,7 +214,12 @@ def test_bug2_skin_swap_limited_to_porch_facing_reversed_walls():
     assert set(swapped) <= {"italianate-villa.acad", "mediterranean-courtyard.acad",
                             "shouse-metal-barndo.acad",
                             "acadian-creole-cottage.acad"}, swapped
-    assert swapped.get("italianate-villa.acad") == 8, swapped
+    # Batch 45: _orient_reentrant_open_air_walls now faces porch-facing
+    # re-entrant walls outward before they are cut, so the Italianate, Shouse
+    # and Acadian skins are already right and the later swap has nothing to
+    # trade there. Only Mediterranean Courtyard's porch-facing skins still
+    # reach the swap reversed.
+    assert "italianate-villa.acad" not in swapped, swapped
 
 
 def test_bug1_live_path_passes_brick_settings_and_porch_has_no_ledger():

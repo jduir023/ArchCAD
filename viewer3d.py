@@ -1759,6 +1759,60 @@ def _clad_partition_ends_on_outside(faces):
 
 
 
+def _orient_reentrant_open_air_walls(walls, items, cx, cy):
+    """Walk #47 (Kentucky Metal-Roof Country Homestead): face a re-entrant wall's
+    outside toward the porch / deck it looks onto.
+
+    The wing / re-entrant wall whose outside faces a porch or deck lies on the
+    centre side of the house, so _wall_ext_sign (which points away from the
+    bounding-box centre) put the siding skin, the base trim and the building
+    wainscot on the room-side skin. _swap_reversed_wall_skins later trades the
+    skin materials back for porch-facing walls only, but it cannot move the
+    wainscot, and it left deck-facing walls alone (the KY homestead rear wing's
+    deck-facing west wall: drywall outside, siding and the 3 ft charcoal metal
+    wainscot inside). Setting ext_dir toward the porch / deck before the wall is
+    cut puts the siding, trim and wainscot on the outside skin together.
+    Patio / courtyard-facing walls are left alone, as before."""
+    import takeoff_rules as _tr
+    rooms = []
+    for d in items or ():
+        if d.get('type') != 'room' or _tr.effective_kind(d) != 'Room':
+            continue
+        try:
+            x, y = float(d.get('x', 0)), float(d.get('y', 0))
+            w_, h_ = float(d.get('w', 0)), float(d.get('h', 0))
+        except (TypeError, ValueError):
+            continue
+        rooms.append((min(x, x + w_), min(y, y + h_), max(x, x + w_), max(y, y + h_),
+                      _item_story(d)))
+    if not rooms:
+        return
+    opens = []
+    for rd, rx, ry, rw, rh in list(_OPEN_AIR_RECTS):
+        if str((rd or {}).get('kind') or '') not in ('Porch', 'Deck'):
+            continue
+        opens.append((min(rx, rx + rw), min(ry, ry + rh), max(rx, rx + rw), max(ry, ry + rh)))
+    if not opens:
+        return
+    for wall in walls:
+        if not wall.get('ext') or wall.get('ext_dir') is not None:
+            continue
+        _len, _ux, _uy, nx, ny = wall['seg']
+        st = wall.get('story', 1)
+        mx = (wall['x1'] + wall['x2']) / 2.0
+        my = (wall['y1'] + wall['y2']) / 2.0
+        e = _wall_ext_sign(wall, cx, cy)
+
+        def _in_room(px, py, st=st):
+            return any(a < px < c and b < py < d2 and s == st for a, b, c, d2, s in rooms)
+
+        qx, qy = mx - nx * e * 6.0, my - ny * e * 6.0
+        if not _in_room(mx + nx * e * 6.0, my + ny * e * 6.0) or _in_room(qx, qy):
+            continue
+        if any(a - 1.0 <= qx <= c + 1.0 and b - 1.0 <= qy <= d2 + 1.0 for a, b, c, d2 in opens):
+            wall['ext_dir'] = (-e * nx, -e * ny)
+
+
 def _swap_reversed_wall_skins(faces, items, wall_h):
     """Walk #45 (Italianate Villa) bug 2: put the siding on the outer skin of a
     re-entrant wall.
@@ -2097,6 +2151,7 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
             for wall in walls:
                 if id(wall) == wid:
                     wall.setdefault('_oc', set()).add(0 if s_end < 1e-6 else 1)
+    _orient_reentrant_open_air_walls(walls, items, cx, cy)   # Walk #47 (KY homestead)
     for wall in walls:
         story = wall['story']
         z0 = wall.get('z0', _story_z0(story, wall_h))

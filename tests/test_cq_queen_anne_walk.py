@@ -131,11 +131,11 @@ def test_preset_34_bundled_and_listed(win):
     assert ("Queen Anne Victorian", "queen-anne-victorian.acad") in drawing_library.HOUSE_PRESETS
     presets = drawing_library.list_house_presets()
     names = [n for n, _p in presets]
-    assert len(presets) == 45, names
+    assert len(presets) == 46, names
     assert "Queen Anne Victorian" in names
     pairs = [(a.text(), a.data()) for a in win._house_presets_menu.actions()]
     assert ("Queen Anne Victorian", "queen-anne-victorian.acad") in pairs
-    assert len(pairs) == 45
+    assert len(pairs) == 46
 
 
 def test_preset_34_opens(win):

@@ -84,7 +84,7 @@ def test_preset_45_bundled_verbatim_and_listed():
     assert len(data.get("items") or []) == 18
     presets = list_house_presets()
     names = [Path(fn).name for _label, fn in presets]
-    assert len(presets) == 45, names
+    assert len(presets) == 46, names
     assert ("Acadian Creole Cottage", PRESET_NAME) in [
         (label, Path(fn).name) for label, fn in presets]
     assert house_preset_path(PRESET_NAME).resolve() == PRESET_PATH.resolve()
@@ -122,7 +122,7 @@ def test_villa_front_porch_stairs_on_front_edge_in_real_app_path():
 
 def test_all_45_presets_stair_sides_real_app_path():
     presets = list_house_presets()
-    assert len(presets) == 45
+    assert len(presets) == 46
     got = {}
     for _label, fn in presets:
         name = Path(fn).name

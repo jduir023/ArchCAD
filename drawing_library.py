@@ -710,6 +710,7 @@ HOUSE_PRESETS: tuple[tuple[str, str], ...] = (
     ('Greek Revival', 'greek-revival.acad'),
     ('Italianate Villa', 'italianate-villa.acad'),
     ('Acadian Creole Cottage', 'acadian-creole-cottage.acad'),
+    ('Kentucky Metal-Roof Country Homestead', 'kentucky-metal-homestead.acad'),
 )
 
 

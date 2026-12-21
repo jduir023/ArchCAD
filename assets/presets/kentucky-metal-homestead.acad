@@ -1,0 +1,340 @@
+{
+  "version": 3,
+  "schema": "denncad-v3-hosted-openings",
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "839bf3ec-07ad-4489-af84-ea37086b74aa",
+      "x": -192.0,
+      "y": -96.0,
+      "w": 192.0,
+      "h": 216.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "1334ab70-cd61-41ad-a080-e5ca4e630e4e",
+      "x": 0.0,
+      "y": -96.0,
+      "w": 192.0,
+      "h": 216.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "50ba2181-10c7-40af-9c77-089b0c9a050e",
+      "x": 48.0,
+      "y": -216.0,
+      "w": 144.0,
+      "h": 120.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "55d7661e-068a-43ae-ab4c-243936ce11a3",
+      "x": -192.0,
+      "y": 120.0,
+      "w": 384.0,
+      "h": 96.0,
+      "label": "",
+      "deck_height_in": 36.0,
+      "kind": "Porch",
+      "deck_cover": {
+        "style": "awning",
+        "roofing": "metal",
+        "pitch": 2.0
+      },
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "4c4f8ab5-7808-4a72-9556-dc82146060df",
+      "x": -192.0,
+      "y": -192.0,
+      "w": 240.0,
+      "h": 96.0,
+      "label": "",
+      "deck_height_in": 36.0,
+      "kind": "Deck",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "64af5cad-04c9-49ca-b618-5181bb13774a",
+      "x": -192.0,
+      "y": -96.0,
+      "w": 192.0,
+      "h": 216.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "5ae4286f-1cc7-43f7-822e-10377575c2a2",
+      "x": 0.0,
+      "y": -96.0,
+      "w": 192.0,
+      "h": 216.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "6971d809-f6b6-4c76-9de7-ea5d1bf9c5db",
+      "x": -32.0,
+      "y": 120.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": 180.0,
+      "door_style": "entry",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "b3e48a6e-9015-4ecb-9ca7-568f40dd8d13",
+      "x": 0.0,
+      "y": 28.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": -90.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "76e5f181-0046-467e-8a88-af109a2f0634",
+      "x": -88.0,
+      "y": -96.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": 0.0,
+      "door_style": "entry",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "aeaf6e96-a3b1-4fc7-b1b6-ca64fdc4fdb3",
+      "x": 136.0,
+      "y": -96.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": 180.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "b71cfda3-b287-45be-88d1-54dfea971408",
+      "x1": -114.0,
+      "y1": 120.0,
+      "x2": -150.0,
+      "y2": 120.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "83d8ea17-6cd9-4c16-8c43-819c2e464aa5",
+      "x1": 78.0,
+      "y1": 120.0,
+      "x2": 42.0,
+      "y2": 120.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "e561eb22-4ad9-4226-a8ba-d4b2abd38128",
+      "x1": 162.0,
+      "y1": 120.0,
+      "x2": 126.0,
+      "y2": 120.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "92b6e42e-37d4-447c-a42a-5eb34c149d0d",
+      "x1": -192.0,
+      "y1": 30.0,
+      "x2": -192.0,
+      "y2": -6.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "604795ee-463c-4ef9-86a0-b34c05ba8b64",
+      "x1": 192.0,
+      "y1": -6.0,
+      "x2": 192.0,
+      "y2": 30.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "d8e64aec-d5b5-4c74-abce-3f63afe5d849",
+      "x1": 102.0,
+      "y1": -216.0,
+      "x2": 138.0,
+      "y2": -216.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "f2c1745b-b258-4b43-9116-817f44d164bb",
+      "x": 0.0,
+      "y": -8.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": -90.0,
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "6fd86251-d231-4f6b-834b-43843c0c158c",
+      "x1": -114.0,
+      "y1": 120.0,
+      "x2": -150.0,
+      "y2": 120.0,
+      "height": 36.0,
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "10047596-6cb6-484b-a6b0-36994919a5cc",
+      "x1": -30.0,
+      "y1": 120.0,
+      "x2": -66.0,
+      "y2": 120.0,
+      "height": 36.0,
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "e5143915-fa59-4615-9020-87d83df2d12e",
+      "x1": 78.0,
+      "y1": 120.0,
+      "x2": 42.0,
+      "y2": 120.0,
+      "height": 36.0,
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "baa11dbd-1da5-457f-8fb8-5c098ce5f4ac",
+      "x1": 162.0,
+      "y1": 120.0,
+      "x2": 126.0,
+      "y2": 120.0,
+      "height": 36.0,
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "4941af17-75e7-4879-89af-4eab47bb60ab",
+      "x1": -192.0,
+      "y1": 30.0,
+      "x2": -192.0,
+      "y2": -6.0,
+      "height": 36.0,
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "30ea8a27-947b-4d30-8316-47d1193842b8",
+      "x1": 192.0,
+      "y1": -6.0,
+      "x2": 192.0,
+      "y2": 30.0,
+      "height": 36.0,
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "0bd59746-cc1e-4e23-8409-460c8efa25b2",
+      "x1": -126.0,
+      "y1": -96.0,
+      "x2": -90.0,
+      "y2": -96.0,
+      "height": 36.0,
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "85424fe9-e9c2-4ea6-a391-465f008569fc",
+      "x1": 90.0,
+      "y1": -96.0,
+      "x2": 126.0,
+      "y2": -96.0,
+      "height": 36.0,
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    }
+  ],
+  "estimator": {
+    "concrete_supply": "auto",
+    "truss_source": "bought",
+    "wind_speed_mph": 115,
+    "wind_exposure": "B",
+    "ground_snow_psf": 30,
+    "prefer_2ply_beams": false,
+    "lumber_species": "SP",
+    "roof_framing": "truss",
+    "stick_roof_style": "gable",
+    "rafter_overhang_ft": 1.5,
+    "include_siding": true,
+    "foundation_label": "Footer & CMU Block",
+    "pb_band_size": "",
+    "pb_hole_dia_in": 0.0,
+    "pb_bags_per_hole": 0.0,
+    "building_type": "building",
+    "building_type_label": "House - Two Story",
+    "ceiling_ht_ft": 8.0,
+    "pb_col_height_ft": 12.0,
+    "wainscot_on": true,
+    "wainscot_height_ft": 3.0,
+    "wainscot_material": "metal_panel",
+    "wainscot_color": "Charcoal Gray",
+    "siding_3d": {
+      "viewer": "ribbed_metal",
+      "over": "vinyl_lap4"
+    },
+    "roof_material": "ribbed_metal",
+    "roof_pitch": 8
+  }
+}
