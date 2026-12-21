@@ -14200,6 +14200,15 @@ class MainWindow(QMainWindow):
             return None
         self._ensure_tb_floor(story)
         self._set_work_floor(story)
+        # Walk #44 (Greek Revival) bug 3: adding the 2nd floor left the estimator
+        # Project type at 'House - Single Story', and the saved label with it.
+        # Only that default house label follows the new floor; a type the user
+        # picked (barn, shop, garage, two-story...) is kept.
+        if story == 2 and hasattr(self, '_est_bldg_type'):
+            if self._est_bldg_type.currentText() == 'House - Single Story':
+                idx = self._est_bldg_type.findText('House - Two Story')
+                if idx >= 0:
+                    self._est_bldg_type.setCurrentIndex(idx)
         self._status.showMessage(
             f'{self._cmb_plan_floor.currentText()} added: new rooms go on it'
             + (' (the 1st floor shows faded underneath).' if story == 2 else '.'), 8000)

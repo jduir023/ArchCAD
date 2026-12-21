@@ -10094,6 +10094,18 @@ def _deck_stair_side(lay, house_items=None):
     free = [k for k, s in segs.items() if k != led and not touches(s)]
     if not free:
         return default
+    # Walk #44 (Greek Revival) bug 1: a covered front porch whose stairs the
+    # farthest-from-house rule put on a side edge (the east wing pulls the house
+    # centre sideways) kept its front edge railing continuous, so nobody could walk
+    # up from the front. A covered porch takes the outer edge opposite its ledger
+    # when that edge is free and faces the plan front.
+    if lay.get('covered_porch') and led and default in free:
+        fd = lay.get('front_dir')
+        if fd is not None:
+            out_dir = {'y0': (0.0, -1.0), 'y1': (0.0, 1.0),
+                       'x0': (-1.0, 0.0), 'x1': (1.0, 0.0)}[default]
+            if out_dir[0] * float(fd[0]) + out_dir[1] * float(fd[1]) > 0.5:
+                return default
 
     def away(k):
         sx0, sy0, sx1, sy1 = segs[k]
@@ -14334,6 +14346,11 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                     _lay = _dd.design_deck(_dr, _house, _EST_SETTINGS, _fx)
                     _lay = _slab_threshold_deck(_lay, _dr, kind, _house)
                     _lay = _upper_story_deck(_lay, _dr, kind, wall_h)
+                    if (_lay and _dd.stored_kind(_dr) == 'Porch'
+                            and isinstance(_dr.get('deck_cover'), dict)):
+                        _lay = dict(_lay)
+                        _lay['covered_porch'] = True
+                        _lay['front_dir'] = front_direction(items)
                     _lays.append((_dr, _lay))
                 # Walk #33 bug 2: seams shared with adjoining decks at the same level.
                 _all_kd = []
@@ -14348,6 +14365,11 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                                                   [d for d in items if d.get('type') == 'fixture'])
                             _l2 = _slab_threshold_deck(_l2, _d2, kind, _h2)
                             _l2 = _upper_story_deck(_l2, _d2, kind, wall_h)
+                            if (_l2 and _dd.stored_kind(_d2) == 'Porch'
+                                    and isinstance(_d2.get('deck_cover'), dict)):
+                                _l2 = dict(_l2)
+                                _l2['covered_porch'] = True
+                                _l2['front_dir'] = front_direction(items)
                             _all_kd.append((_d2, _l2))
                 _shared_all, _seams = _wrap_shared_seams(_all_kd)
                 for _sm in _seams:

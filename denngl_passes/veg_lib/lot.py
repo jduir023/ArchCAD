@@ -1282,6 +1282,7 @@ def _meter_wall_extras(m, site, drop, rng, ac=None):
 
 
 DISH_DECK_CLEAR = 12.0
+DISH_SHUTTER_CLEAR = 20.0   # bracket / dish centre to any shutter (plan in)
 
 
 def _dish_spot_ok(site, p, n) -> bool:
@@ -1295,6 +1296,11 @@ def _dish_spot_ok(site, p, n) -> bool:
         return False
     if _in_house(site, cx, cy, 2.0):
         return False
+    # Walk #44 (Greek Revival) bug 2: the 30 in dish also has to clear window
+    # shutters (bracket and dish centre), like the utility mast keep-off.
+    for qx, qy in ((px, py), (cx, cy)):
+        if _shutter_dist(site, qx, qy) < DISH_SHUTTER_CLEAR:
+            return False
     return True
 
 
