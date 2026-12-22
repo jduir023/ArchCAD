@@ -10,7 +10,7 @@ $ErrorActionPreference = "Stop"
 
 $AppName = "DennCad"
 $AppSlug = "denncad"
-$AppVersion = "1.0.1"
+$AppVersion = "1.0.2"
 $Publisher = "DennTech"
 $PyVersion = "3.14.4"
 $PyEmbedUrl = "https://www.python.org/ftp/python/3.14.4/python-3.14.4-embed-amd64.zip"

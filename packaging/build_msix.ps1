@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 <#
-  Build the Microsoft Store package dist\DennCad_1.0.2.0_x64.msix.
+  Build the Microsoft Store package dist\DennCad_1.0.3.0_x64.msix.
   Identity values come from the reserved Partner Center app. This script does not upload.
   The package is signed with a local cert whose subject is the Store publisher CN.
 #>
@@ -12,7 +12,7 @@ $PublisherCn = "CN=56E3B42C-B638-4261-A45A-D2C0E6B7DB89"
 $PublisherDisplay = "Denntech"
 $WriteUpload = $false
 $DisplayName = "DennCad"
-$Version = "1.0.2.0"
+$Version = "1.0.3.0"
 $ExpectedFamily = "DennCad.DennCad_gsvdas386rmaj"
 
 $Pack = $PSScriptRoot

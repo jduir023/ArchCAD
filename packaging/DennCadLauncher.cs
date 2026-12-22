@@ -7,8 +7,8 @@ using System.Text;
 [assembly: AssemblyTitle("DennCad")]
 [assembly: AssemblyProduct("DennCad")]
 [assembly: AssemblyCompany("DennTech")]
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
 
 static class Program
 {
