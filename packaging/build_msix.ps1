@@ -22,7 +22,74 @@ $Cache = Join-Path $Pack "cache"
 $Layout = Join-Path $Pack "msix-layout"
 $Dist = Join-Path $Root "dist"
 $SdkRoot = Join-Path $Cache "sdk-tools"
-$DevPython = "C:\Users\Jduir\AppData\Local\Python\pythoncore-3.14-64\python.exe"
+$DevPython = Join-Path $Root ".venv\Scripts\python.exe"
+if (-not (Test-Path $DevPython)) {
+    $DevPython = "C:\Users\Jduir\AppData\Local\Python\pythoncore-3.14-64\python.exe"
+}
+
+# Packaged-runtime check: the DennGL renderer and every runtime module must import
+# from the packaged embeddable Python, otherwise the app silently falls back to Quick 3D.
+$VerifyPy = @'
+import importlib, os, pkgutil, sys
+root = sys.argv[1]
+sys.path.insert(0, root)
+os.chdir(root)
+import numpy, shiboken6, PySide6
+import moderngl, glcontext
+import winrt.windows.services.store
+print("python", sys.version.split()[0])
+print("numpy", numpy.__version__, "PySide6", PySide6.__version__)
+print("moderngl", moderngl.__version__, "glcontext", getattr(glcontext, "__version__", "n/a"))
+import gpu, denngl_scene, viewer3d_denngl, pbr_materials, render_api
+import denngl_passes
+names = sorted(m.name for m in pkgutil.walk_packages(denngl_passes.__path__, "denngl_passes."))
+for n in names:
+    importlib.import_module(n)
+print("denngl_passes modules imported:", len(names))
+import fixtures_catalog
+for n in fixtures_catalog._DATA_MODULES:
+    importlib.import_module(n)
+print("catalog data modules imported:", len(fixtures_catalog._DATA_MODULES))
+import app_defaults, settings_dialog, fixture3d, viewer3d, viewer3d_quick, viewer3d_gl, estimator, mainwindow, store_license
+import roof_sections, edit3d, drawing_library, code_checks_irc, quick_frame, scene3d
+ok, why = gpu.moderngl_available()
+print("gpu.moderngl_available:", ok, why)
+if not ok:
+    sys.exit("DennGL runtime missing: " + str(why))
+pref = mainwindow.MainWindow._3d_renderer_pref(mainwindow.MainWindow.__new__(mainwindow.MainWindow))
+print("default 3D renderer preference:", pref)
+if pref != "denngl":
+    sys.exit("default renderer is %r, expected denngl" % pref)
+for rel in (("assets", "assets"), ("denngl_passes", "denngl_passes"), ("shaders", "shaders")):
+    if os.path.isdir(os.path.join(root, *rel)):
+        sys.exit("nested duplicate folder: " + "/".join(rel))
+print("packaged runtime verify ok")
+'@
+
+function Test-PackagedRuntime([string]$AppDir, [string]$PythonExe) {
+    Write-Step "Verify packaged runtime (DennGL + runtime modules) in $AppDir"
+    $verifyFile = Join-Path $Cache "_verify_runtime.py"
+    [System.IO.File]::WriteAllText($verifyFile, $VerifyPy, (New-Object System.Text.UTF8Encoding $false))
+    $saved = @{}
+    foreach ($k in @("QT_QPA_PLATFORM", "DENNCAD_SETTINGS_INI", "DENNCAD_SHADER_CACHE_DIR", "DENNCAD_RENDERER", "PYTHONDONTWRITEBYTECODE")) {
+        $saved[$k] = [Environment]::GetEnvironmentVariable($k, "Process")
+    }
+    try {
+        # Not 'offscreen': viewer3d_denngl.denngl_available() reports DennGL unavailable on the offscreen platform.
+        $env:QT_QPA_PLATFORM = "windows"
+        $env:DENNCAD_SETTINGS_INI = Join-Path $Cache "_verify_settings.ini"
+        $env:DENNCAD_SHADER_CACHE_DIR = Join-Path $Cache "_verify_shader_cache"
+        $env:PYTHONDONTWRITEBYTECODE = "1"
+        Remove-Item Env:DENNCAD_RENDERER -ErrorAction SilentlyContinue
+        & $PythonExe $verifyFile $AppDir
+        if ($LASTEXITCODE -ne 0) { throw "packaged runtime verification failed in $AppDir (exit $LASTEXITCODE)" }
+    } finally {
+        foreach ($k in $saved.Keys) {
+            if ($null -eq $saved[$k]) { Remove-Item ("Env:" + $k) -ErrorAction SilentlyContinue } else { Set-Item ("Env:" + $k) $saved[$k] }
+        }
+        Remove-Item -LiteralPath $verifyFile -Force -ErrorAction SilentlyContinue
+    }
+}
 
 function Write-Step([string]$msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
 
@@ -51,7 +118,10 @@ if bits:
     out.append(chars[(acc << (5 - bits)) & 31])
 print(name + "_" + "".join(out))
 "@
-$computed = & $DevPython -c $familyPy
+$familyFile = Join-Path $Cache "_family_name.py"
+[System.IO.File]::WriteAllText($familyFile, $familyPy, (New-Object System.Text.UTF8Encoding $false))
+$computed = & $DevPython $familyFile
+Remove-Item -LiteralPath $familyFile -Force -ErrorAction SilentlyContinue
 Write-Host "computed $computed"
 Write-Host "expected $ExpectedFamily"
 if ($computed.Trim() -ne $ExpectedFamily) {
@@ -95,7 +165,14 @@ foreach ($name in @("garage.acad", "deck.acad", "house.acad")) {
 foreach ($dir in @("assets", "denngl_passes", "shaders")) {
     $src = Join-Path $Root $dir
     if (Test-Path $src) {
-        Copy-Item $src (Join-Path $Layout $dir) -Recurse -Force
+        # Remove the old copy first: Copy-Item of a folder onto an existing folder
+        # nests it (assets\assets, shaders\shaders, denngl_passes\denngl_passes).
+        $dst = Join-Path $Layout $dir
+        if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
+        Copy-Item $src $dst -Recurse -Force
+        Get-ChildItem -LiteralPath $dst -Recurse -Directory -Filter "__pycache__" -Force |
+            Sort-Object { $_.FullName.Length } -Descending |
+            ForEach-Object { if (Test-Path -LiteralPath $_.FullName) { Remove-Item -LiteralPath $_.FullName -Recurse -Force } }
     }
 }
 # dev-only files inside the copied trees: not shipped (QB asset baker, run by hand)
@@ -170,8 +247,14 @@ square(150, r'$($assets.Replace('\','\\'))\Square150x150Logo.png')
 wide(r'$($assets.Replace('\','\\'))\Wide310x150Logo.png')
 print('logos ok')
 "@
-& $DevPython -c $logoPy
-if ($LASTEXITCODE -ne 0) { throw "logo render failed" }
+$logoFile = Join-Path $Cache "_logos.py"
+[System.IO.File]::WriteAllText($logoFile, $logoPy, (New-Object System.Text.UTF8Encoding $false))
+& $DevPython $logoFile
+$logoExit = $LASTEXITCODE
+Remove-Item -LiteralPath $logoFile -Force -ErrorAction SilentlyContinue
+if ($logoExit -ne 0) { throw "logo render failed" }
+
+Test-PackagedRuntime $Layout (Join-Path $Layout "python\python.exe")
 
 Write-Step "Launcher"
 $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
