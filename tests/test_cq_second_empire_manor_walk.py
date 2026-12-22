@@ -75,9 +75,9 @@ def test_preset50_bundled_and_registered():
     labels = [lbl for lbl, _p in presets]
     assert "Second Empire Mansard Manor" in labels
     assert PRESET_NAME in names
-    assert len(presets) == 54, f"Expected 54 presets, got {len(presets)}: {names}"
+    assert len(presets) == 55, f"Expected 55 presets, got {len(presets)}: {names}"
     assert drawing_library.house_preset_path(PRESET_NAME) == PRESET_PATH
-    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 54
+    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 55
 
     data = _load_preset()
     assert len(data["items"]) == 11

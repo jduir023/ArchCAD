@@ -121,11 +121,11 @@ def test_preset_36_bundled_and_listed(win):
     assert ("Charleston Single House", "charleston-single-house.acad") in drawing_library.HOUSE_PRESETS
     presets = drawing_library.list_house_presets()
     names = [n for n, _p in presets]
-    assert len(presets) == 54, names
+    assert len(presets) == 55, names
     assert "Charleston Single House" in names
     pairs = [(a.text(), a.data()) for a in win._house_presets_menu.actions()]
     assert ("Charleston Single House", "charleston-single-house.acad") in pairs
-    assert len(pairs) == 54
+    assert len(pairs) == 55
 
 
 def test_preset_36_opens(win):

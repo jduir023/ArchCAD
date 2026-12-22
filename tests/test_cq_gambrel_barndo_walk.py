@@ -56,9 +56,9 @@ def test_preset49_bundled_and_registered():
     presets = drawing_library.list_house_presets()
     names = [p[0] for p in presets]
     assert "Gambrel Metal Barndominium" in names
-    assert len(presets) == 54, f"Expected 54 presets, got {len(presets)}: {names}"
+    assert len(presets) == 55, f"Expected 55 presets, got {len(presets)}: {names}"
     assert drawing_library.house_preset_path("gambrel-metal-barndominium.acad") == PRESET49_PATH
-    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 54
+    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 55
 
 
 # ── 2. HIGH: 3D Shed roof section over front Deck (Furnished + Framing) ──────
