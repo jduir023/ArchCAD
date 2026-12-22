@@ -104,11 +104,11 @@ def test_preset_46_bundled_verbatim_and_listed():
     assert (est.get("siding_3d") or {}).get("viewer") == "ribbed_metal"
     presets = list_house_presets()
     names = [Path(fn).name for _label, fn in presets]
-    assert len(presets) == 56, names
+    assert len(presets) == 57, names
     assert ("Kentucky Metal-Roof Country Homestead", PRESET_NAME) in [
         (label, Path(fn).name) for label, fn in presets]
     assert house_preset_path(PRESET_NAME).resolve() == PRESET_PATH.resolve()
-    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 56
+    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 57
 
 
 def test_preset_46_opens_with_its_metal_settings():

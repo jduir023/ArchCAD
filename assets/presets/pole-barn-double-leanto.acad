@@ -1,0 +1,201 @@
+{
+  "version": 3,
+  "schema": "denncad-v3-hosted-openings",
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "99a4a4b4-c572-4570-8d0c-09f8f681dc38",
+      "x": -192.0,
+      "y": -288.0,
+      "w": 384.0,
+      "h": 576.0,
+      "label": "",
+      "roof_pitch": 5,
+      "ridge_dir": "y",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "dcbc85a6-d0a3-4b74-92b5-faebf40ad337",
+      "x": -336.0,
+      "y": -288.0,
+      "w": 144.0,
+      "h": 576.0,
+      "label": "",
+      "deck_height_in": 6.0,
+      "kind": "Deck",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "bbabbeef-9eb2-4f0c-93d3-82166f2b8e14",
+      "x": 192.0,
+      "y": -288.0,
+      "w": 144.0,
+      "h": 576.0,
+      "label": "",
+      "deck_height_in": 6.0,
+      "kind": "Deck",
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "46e3d0d1-978c-4adf-8d6e-1a39ca471274",
+      "x": -192.0,
+      "y": -288.0,
+      "w": 384.0,
+      "h": 576.0,
+      "label": "",
+      "pitch": 5,
+      "ridge": "y",
+      "roof_style": "gable",
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "69f1f615-c63d-4e05-9ba4-ff5b94404bad",
+      "x": -336.0,
+      "y": -288.0,
+      "w": 144.0,
+      "h": 576.0,
+      "label": "",
+      "pitch": 3,
+      "ridge": "x",
+      "roof_style": "shed",
+      "slope_dir": 1,
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "7a776f71-e912-44ee-b7ae-11a4bd2afe4d",
+      "x": 192.0,
+      "y": -288.0,
+      "w": 144.0,
+      "h": 576.0,
+      "label": "",
+      "pitch": 3,
+      "ridge": "x",
+      "roof_style": "shed",
+      "slope_dir": 3,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "afa436af-6069-421c-9a2e-7042a443e3ec",
+      "fixture_type": "d_single_24",
+      "x": 336.0,
+      "y": 168.0,
+      "w": 2.0,
+      "h": 24.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "37d049c8-822e-4d4c-b2c5-cda9f2fd69ba",
+      "x": 96.0,
+      "y": 288.0,
+      "width": 192.0,
+      "height": 84.0,
+      "rotation": 180.0,
+      "door_style": "overhead",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "66f57435-a3f0-487b-8e39-51a22245d768",
+      "x": -72.0,
+      "y": -288.0,
+      "width": 144.0,
+      "height": 84.0,
+      "rotation": 0.0,
+      "door_style": "overhead",
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "52dc5e65-65c0-44c6-ab80-0bd3dd4abc2e",
+      "fixture_type": "w_dh_24",
+      "x": -348.0,
+      "y": -156.0,
+      "w": 24.0,
+      "h": 6.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "480782c0-67c2-4be3-9817-1a8c4145054f",
+      "fixture_type": "w_dh_24",
+      "x": 336.0,
+      "y": -156.0,
+      "w": 24.0,
+      "h": 6.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "1130c729-021b-4a89-838d-6527faee4e0c",
+      "fixture_type": "w_dh_24",
+      "x": -336.0,
+      "y": 12.0,
+      "w": 24.0,
+      "h": 6.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "5e32c2fd-4e05-49bd-900b-4e379a458881",
+      "fixture_type": "w_dh_24",
+      "x": 336.0,
+      "y": 12.0,
+      "w": 24.0,
+      "h": 6.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    }
+  ],
+  "estimator": {
+    "concrete_supply": "auto",
+    "truss_source": "bought",
+    "wind_speed_mph": 115,
+    "wind_exposure": "B",
+    "ground_snow_psf": 30,
+    "prefer_2ply_beams": false,
+    "lumber_species": "SP",
+    "roof_framing": "truss",
+    "stick_roof_style": "gable",
+    "rafter_overhang_ft": 1.5,
+    "include_siding": true,
+    "foundation_label": "Footer & CMU Block",
+    "pb_band_size": "",
+    "pb_hole_dia_in": 0.0,
+    "pb_bags_per_hole": 0.0,
+    "building_type": "building",
+    "building_type_label": "House - Single Story",
+    "ceiling_ht_ft": 8.0,
+    "pb_col_height_ft": 12.0,
+    "wainscot_on": true,
+    "wainscot_height_ft": 3.0,
+    "wainscot_material": "metal_panel",
+    "wainscot_color": "Charcoal Gray",
+    "siding_3d": {
+      "viewer": "ribbed_metal",
+      "over": "vinyl_lap4"
+    },
+    "roof_material": "ribbed_metal",
+    "roof_pitch": 8
+  }
+}

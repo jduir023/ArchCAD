@@ -111,9 +111,9 @@ def test_preset56_bundled_registered_and_clean_load():
     presets = drawing_library.list_house_presets()
     names = [p.name for _lbl, p in presets]
     assert PRESET_NAME in names
-    assert len(presets) == 56, f"Expected 56 presets, got {len(presets)}: {names}"
+    assert len(presets) == 57, f"Expected 57 presets, got {len(presets)}: {names}"
     assert drawing_library.house_preset_path(PRESET_NAME) == PRESET_PATH
-    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 56
+    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 57
 
     data = json.loads(raw.decode("utf-8"))
     roofs = [it for it in data["items"] if it.get("type") == "roof"]
