@@ -471,7 +471,7 @@ def build_shed_4way_faces(minx: float, miny: float, maxx: float, maxy: float,
                           (x_hi, y_lo, ze), (x_lo, y_lo, ze)], 'fascia', lift)
         if eh > 0.5:
             _add_face(faces, [(x_lo, y_hi, zt - fh), (x_hi, y_hi, zt - fh),
-                              (x_hi, y_hi, zt), (x_lo, y_hi, zt)], 'fascia', lift)
+                              (x_hi, y_hi, zt), (x_lo, y_hi, zt)], 'fascia', lift, part='shed_high_fascia')
         _add_face(faces, [(x_lo, y_lo, ze - fh), (x_lo, y_hi, zt - fh),
                           (x_lo, y_hi, zt), (x_lo, y_lo, ze)], 'fascia', lift, part='rake_fascia')
         _add_face(faces, [(x_hi, y_lo, ze - fh), (x_hi, y_lo, ze),
@@ -498,7 +498,7 @@ def build_shed_4way_faces(minx: float, miny: float, maxx: float, maxy: float,
                           (x_lo, y_hi, ze), (x_lo, y_lo, ze)], 'fascia', lift)
         if eh > 0.5:
             _add_face(faces, [(x_hi, y_lo, zt - fh), (x_hi, y_hi, zt - fh),
-                              (x_hi, y_hi, zt), (x_hi, y_lo, zt)], 'fascia', lift)
+                              (x_hi, y_hi, zt), (x_hi, y_lo, zt)], 'fascia', lift, part='shed_high_fascia')
         _add_face(faces, [(x_lo, y_lo, ze - fh), (x_lo, y_lo, ze),
                           (x_hi, y_lo, zt), (x_hi, y_lo, zt - fh)], 'fascia', lift, part='rake_fascia')
         _add_face(faces, [(x_lo, y_hi, ze - fh), (x_hi, y_hi, zt - fh),
@@ -525,7 +525,7 @@ def build_shed_4way_faces(minx: float, miny: float, maxx: float, maxy: float,
                           (x_hi, y_lo, ze), (x_lo, y_lo, ze)], 'fascia', lift)
         if eh > 0.5:
             _add_face(faces, [(x_lo, y_hi, zt - fh), (x_hi, y_hi, zt - fh),
-                              (x_hi, y_hi, zt), (x_lo, y_hi, zt)], 'fascia', lift)
+                              (x_hi, y_hi, zt), (x_lo, y_hi, zt)], 'fascia', lift, part='shed_high_fascia')
         _add_face(faces, [(x_lo, y_lo, ze - fh), (x_lo, y_lo, ze),
                           (x_lo, y_hi, zt), (x_lo, y_hi, zt - fh)], 'fascia', lift, part='rake_fascia')
         _add_face(faces, [(x_hi, y_lo, ze - fh), (x_hi, y_hi, zt - fh),
@@ -552,7 +552,7 @@ def build_shed_4way_faces(minx: float, miny: float, maxx: float, maxy: float,
                           (x_lo, y_hi, ze), (x_lo, y_lo, ze)], 'fascia', lift)
         if eh > 0.5:
             _add_face(faces, [(x_hi, y_lo, zt - fh), (x_hi, y_hi, zt - fh),
-                              (x_hi, y_hi, zt), (x_hi, y_lo, zt)], 'fascia', lift)
+                              (x_hi, y_hi, zt), (x_hi, y_lo, zt)], 'fascia', lift, part='shed_high_fascia')
         _add_face(faces, [(x_lo, y_lo, ze - fh), (x_hi, y_lo, zt - fh),
                           (x_hi, y_lo, zt), (x_lo, y_lo, ze)], 'fascia', lift, part='rake_fascia')
         _add_face(faces, [(x_lo, y_hi, ze - fh), (x_lo, y_hi, ze),
@@ -865,9 +865,92 @@ def close_roof_section_joints(faces: list[dict], pieces: list[dict],
 
 # ── 3D Framing Members for Extended Roof Sections & Joints ────────────────────
 
+SHED_RAFTER_DEPTH_IN = 7.25   # _add_beam depth of the section shed rafters
+
+
+def _add_shed_stud(faces, axis, a_c, s_c, z_base, z_top_fn, lift):
+    """Vertical 2x4 stud (1.5 in wide along the wall, 3.5 in deep through it)
+    centred at plan (a_c across the wall, s_c along it) from z_base up to the
+    rafter underside; the top is cut to the underside slope. axis 'x': wall runs
+    along x; axis 'y': wall runs along y."""
+    sw, dw = 0.75, 1.75
+    s0, s1 = s_c - sw, s_c + sw
+    z0, z1 = z_top_fn(s0), z_top_fn(s1)
+    if min(z0, z1) - z_base < 3.0:
+        return False
+    a0, a1 = a_c - dw, a_c + dw
+    if axis == 'x':
+        P = lambda a, s, z: (s, a, z)
+    else:
+        P = lambda a, s, z: (a, s, z)
+    bot = [P(a0, s0, z_base), P(a1, s0, z_base), P(a1, s1, z_base), P(a0, s1, z_base)]
+    top = [P(a0, s0, z0), P(a1, s0, z0), P(a1, s1, z1), P(a0, s1, z1)]
+    _add_face(faces, top, 'roof_frame', lift, cat='framing', part='gable_stud', shed_stud=True)
+    _add_face(faces, list(reversed(bot)), 'roof_frame', lift, cat='framing', part='gable_stud', shed_stud=True)
+    for i in range(4):
+        j = (i + 1) % 4
+        _add_face(faces, [bot[i], bot[j], top[j], top[i]], 'roof_frame', lift,
+                  cat='framing', part='gable_stud', shed_stud=True)
+    return True
+
+
+def _stations(lo, hi, spacing):
+    cs = [lo + 3.5, hi - 3.5]
+    k = 1
+    while lo + k * spacing < hi - 3.5 - 4.0:
+        v = lo + k * spacing
+        if v > cs[0] + 4.0:
+            cs.insert(len(cs) - 1, v)
+        k += 1
+    return sorted(cs)
+
+
+def _add_shed_wall_studs(faces, x0, y0, x1, y1, plate, s, sdir, lift, spacing=16.0):
+    """Batch 55 (Walk #57 bug 1): a 4-way shed roof section's high-edge clerestory
+    wall and its two rake (side) walls are framed with 2x4 studs from the top
+    plate up to the underside of the shed rafters, for every slope_dir (0..3).
+    Framing stage only showed the wall studs stopping at the plate, leaving the
+    clerestory and rake triangles open under the rafters (Furnished closes them
+    with the shed's 'gable' wall faces)."""
+    spacing = float(spacing or 16.0)
+    rd = SHED_RAFTER_DEPTH_IN
+
+    def zt_x(x):
+        if sdir == 1:
+            return plate + (x - x0) * s - rd
+        return plate + (x1 - x) * s - rd
+
+    def zt_y(y):
+        if sdir == 2:
+            return plate + (y - y0) * s - rd
+        return plate + (y1 - y) * s - rd
+
+    if sdir in (1, 3):
+        # Slope runs along x. High wall at maxx (1) or minx (3); rakes at y0 / y1.
+        a_hi = x1 if sdir == 1 else x0
+        for c in _stations(y0, y1, spacing):
+            _add_shed_stud(faces, 'y', a_hi, c, plate, lambda _s, z=zt_x(a_hi): z, lift)
+        for a_r in (y0, y1):
+            for c in _stations(x0, x1, spacing):
+                if abs(c - a_hi) < 5.0:
+                    continue          # corner stud belongs to the high wall
+                _add_shed_stud(faces, 'x', a_r, c, plate, zt_x, lift)
+    else:
+        # Slope runs along y. High wall at miny (0) or maxy (2); rakes at x0 / x1.
+        a_hi = y0 if sdir == 0 else y1
+        for c in _stations(x0, x1, spacing):
+            _add_shed_stud(faces, 'x', a_hi, c, plate, lambda _s, z=zt_y(a_hi): z, lift)
+        for a_r in (x0, x1):
+            for c in _stations(y0, y1, spacing):
+                if abs(c - a_hi) < 5.0:
+                    continue
+                _add_shed_stud(faces, 'y', a_r, c, plate, zt_y, lift)
+
+
 def build_section_framing(faces: list[dict], pieces: list[dict],
                           wall_h: float, roof_pitch: float,
-                          eave_default: float, spacing_in: float = 24.0):
+                          eave_default: float, spacing_in: float = 24.0,
+                          shed_wall_studs: bool = True):
     """Add explicit 3D framing members (rafters, ridge boards, hip/valley rafters,
     and sub-fascia) for valley_triangle, dutch_gable, and 4-way shed roof sections,
     plus valley/step framing at multi-section joints."""
@@ -966,3 +1049,7 @@ def build_section_framing(faces: list[dict], pieces: list[dict],
                     y += spacing_in
                 _add_beam(faces, (x0, y0, z_w), (x0, y1, z_w), 1.5, 7.25, 'roof_frame', lift)
                 _add_beam(faces, (x1, y0, z_e), (x1, y1, z_e), 1.5, 7.25, 'roof_frame', lift)
+
+            # Batch 55: clerestory (high-edge) and rake wall studs up to the rafters.
+            if shed_wall_studs:
+                _add_shed_wall_studs(faces, x0, y0, x1, y1, plate, s, sdir, lift)

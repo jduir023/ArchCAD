@@ -42,12 +42,16 @@ BASE_BAND_IN = 7.25
 # (trim-colored metal). They are not eave fascia; treating them as eave
 # fascia hung K-style gutters and grade-to-head downspouts under every
 # window and door (owner t792u review / stilts).
+# Batch 55 (Walk #57 bug 2): a 4-way shed's high-edge fascia board is level but is
+# no eave (water runs away from it), so it gets no gutter / downspouts.
 _EAVE_FASCIA_PARTS = frozenset(('', 'fascia'))
 
 
 def _is_eave_fascia(fc):
     """True when a fascia face is the eave/rake board, not wall-trim parts."""
     if not fc or (fc.get('m') or '') != 'fascia':
+        return False
+    if (fc.get('part') or '') == 'shed_high_fascia':
         return False
     return (fc.get('part') or '') in _EAVE_FASCIA_PARTS
 

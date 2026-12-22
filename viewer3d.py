@@ -15165,7 +15165,8 @@ def _add_deck_roof_sections(faces, roof_items, all_items, wall_h, roof_pitch, ea
                 _n0 = len(faces)
                 if _st_raw in _EXTRA_PIECE_STYLES or (_st_raw == 'shed' and 'slope_dir' in _rf_c):
                     from roof_sections import build_section_framing
-                    build_section_framing(faces, [_rf_c], wall_h, roof_pitch, eave_in)
+                    build_section_framing(faces, [_rf_c], wall_h, roof_pitch, eave_in,
+                                          shed_wall_studs=False)
                 else:
                     _p_val = float(_num_or_none(_rf_c.get('pitch', _rf_c.get('roof_pitch'))) or roof_pitch or 6.0)
                     _e_val = float(_num_or_none(_rf_c.get('overhang_in')) or eave_in)

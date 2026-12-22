@@ -71,9 +71,9 @@ def test_preset54_bundled_registered_and_clean_load():
     names = [p.name for _lbl, p in presets]
     assert PRESET_NAME in names
     assert len(presets) >= 54, f"Expected >= 54 presets, got {len(presets)}: {names}"
-    assert len(presets) == 55, f"Expected 55 presets, got {len(presets)}: {names}"
+    assert len(presets) == 56, f"Expected 56 presets, got {len(presets)}: {names}"
     assert drawing_library.house_preset_path(PRESET_NAME) == PRESET_PATH
-    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 55
+    assert len(list((REPO / "assets" / "presets").glob("*.acad"))) == 56
 
     w = _window()
     assert w._canvas.open_project(str(PRESET_PATH))
